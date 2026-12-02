@@ -31,6 +31,8 @@ class ClaySession:
         self.radius_m = .04875
         self.depth_m = .022
         self.skeleton = True
+        self.hand_style = "solid"
+        self.demo_pinching = False
         self.grid = False
         self.message = "拖动观察泥坯，或点击下方「演示凹坑」体验形状变化。"
 
@@ -39,6 +41,9 @@ class ClaySession:
         if kind in ("start", "pause"):
             self.running = kind == "start"
         elif kind == "configure":
+            style = action.get("hand_style", self.hand_style)
+            if style not in ("solid", "skeleton"):
+                raise ValueError("手部显示模式无效")
             radius = float(action.get("brush_radius_m", self.radius_m))
             depth = float(action.get("demo_depth_m", self.depth_m))
             if not np.isfinite([radius, depth]).all():
@@ -46,6 +51,7 @@ class ClaySession:
             self.radius_m = float(np.clip(radius, .01, .07))
             self.depth_m = float(np.clip(depth, .001, .03))
             self.skeleton = bool(action.get("skeleton", self.skeleton))
+            self.hand_style = style
             self.grid = bool(action.get("grid", self.grid))
         elif kind == "dent":
             if not self.running:
@@ -67,6 +73,8 @@ class ClaySession:
             c, s = np.cos(angle), np.sin(angle)
             pose[:3, :3] = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]]) @ pose[:3, :3]
             self.clay.set_pose(pose)
+        elif kind == "demo_hand":
+            self.demo_pinching = bool(action.get("pinching", False))
 
     def snapshot(self):
         center = self.clay.pose_scene[:3, 3] * [1, -1, -1]
@@ -75,6 +83,7 @@ class ClaySession:
                 "brush_radius_m": self.radius_m, "demo_depth_m": self.depth_m,
                 "mesh_version": self.clay.version, "vertex_count": len(changed),
                 "changed_vertices": int(np.count_nonzero(changed)),
+                "hand_style": self.hand_style,
                 "message": self.message, "hit": False, "sculpting": False,
                 "object": {"center_m": center.tolist(), "kind": "clay"}}
 
@@ -181,6 +190,14 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
             if quit_requested:
                 break
             now = time.perf_counter()
+            if selected_source == "demo":
+                # 明确标注的静态显示夹具，不经过手势雕刻/拾取链路。
+                from render.hand_asset import demo_hand_points
+                points = demo_hand_points(session.demo_pinching)
+                hands = [{"slot": 0, "points_3d_m": points, "synthetic": True,
+                          "handedness": "right",
+                          "pinching": session.demo_pinching, "open_palm": not session.demo_pinching,
+                          "fist": False, "pinch_ratio": .25 if session.demo_pinching else .95}]
             if session.running and source is not None and now >= next_read:
                 try:
                     frame = source.read()
@@ -208,7 +225,13 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                             points = filters[i].update(current_provider.to_camera3d(
                                 landmarks, world, frame.depth, frame.K))
                             state = fsms[i].update(points)
+                            categories = getattr(result, "handedness", ()) or ()
+                            label = "right"
+                            if i < len(categories) and categories[i]:
+                                best = max(categories[i], key=lambda c: getattr(c, "score", 0))
+                                label = str(getattr(best, "category_name", "right")).lower()
                             hands.append({"slot": i, "points_3d_m": points,
+                                          "handedness": label,
                                           "pinching": state.pinching, "open_palm": state.open_palm,
                                           "fist": state.fist, "pinch_ratio": state.pinch_ratio})
                         for i in range(len(hands), len(filters)):
@@ -225,8 +248,10 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                 except Exception as exc:
                     close_input()
                     error = f"输入处理失败：{exc}"
+            scene.set_hand_style(session.hand_style)
             scene.update_hands([h["points_3d_m"] for h in hands] if session.skeleton else [],
-                               [h["pinching"] for h in hands] if session.skeleton else [])
+                               [h["pinching"] for h in hands] if session.skeleton else [],
+                               [h.get("handedness", "right") for h in hands] if session.skeleton else [])
             if not scene.render():
                 break
             if publish and now - last_publish >= .1:
