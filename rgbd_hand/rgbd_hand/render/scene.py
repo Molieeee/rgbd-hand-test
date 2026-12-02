@@ -19,6 +19,7 @@ import open3d as o3d
 from perception.hand3d import HAND_CONNECTIONS, INDEX_TIP, THUMB_TIP
 from .clay_mesh import ClayMesh
 from .studio import add_studio, configure_studio_lighting
+from .hand_mesh import SolidHandVisual
 
 SCENE_M = np.diag([1.0, -1.0, -1.0])
 
@@ -153,7 +154,11 @@ class Scene:
             # Open3D 0.18 的 Python 枚举将顶点法线着色命名为 Color。
             opt.mesh_shade_option = o3d.visualization.MeshShadeOption.Color
 
-        self.hands = [HandVisual(self.vis, joint_radius) for _ in range(max_hands)]
+        self._max_hands = max_hands
+        self._joint_radius = joint_radius
+        self.hand_style = "solid" if clay is not None else "skeleton"
+        self.hands = [SolidHandVisual(self.vis) if self.hand_style == "solid" else HandVisual(self.vis, joint_radius)
+                      for _ in range(max_hands)]
 
         # 立方体：几何中心在原点，便于直接用物体的 4x4 位姿摆放。
         box = o3d.geometry.TriangleMesh.create_box(object_size, object_size, object_size)
@@ -309,16 +314,43 @@ class Scene:
         self,
         hands: Sequence[np.ndarray],
         pinching: Sequence[bool] | None = None,
+        handedness: Sequence[str] | None = None,
         flattening: Sequence[bool] | None = None,
     ) -> None:
         pinching = list(pinching) if pinching is not None else [False] * len(hands)
+        handedness = list(handedness) if handedness is not None else ["right"] * len(hands)
         flattening = list(flattening) if flattening is not None else [False] * len(hands)
         for i, visual in enumerate(self.hands):
             if i < len(hands) and hands[i] is not None:
-                visual.add()
-                visual.update(hands[i], bool(pinching[i]), bool(flattening[i]))
+                if np.asarray(hands[i]).shape != (21, 3) or not np.isfinite(hands[i]).all():
+                    visual.remove()
+                    continue
+                is_pinching = bool(pinching[i]) if i < len(pinching) else False
+                is_flattening = bool(flattening[i]) if i < len(flattening) else False
+                label = handedness[i] if i < len(handedness) else "right"
+                if self.hand_style == "solid":
+                    visual.update(
+                        to_scene(hands[i]),
+                        is_pinching,
+                        label,
+                        is_flattening,
+                    )
+                else:
+                    visual.add()
+                    visual.update(hands[i], is_pinching, is_flattening)
             else:
                 visual.remove()
+
+    def set_hand_style(self, style):
+        if style not in ("solid", "skeleton"):
+            raise ValueError("hand style must be solid or skeleton")
+        if style == self.hand_style:
+            return
+        for hand in self.hands:
+            hand.remove()
+        self.hand_style = style
+        self.hands = [SolidHandVisual(self.vis) if style == "solid" else HandVisual(self.vis, self._joint_radius)
+                      for _ in range(self._max_hands)]
 
     # ---- 物体 ------------------------------------------------------------
 

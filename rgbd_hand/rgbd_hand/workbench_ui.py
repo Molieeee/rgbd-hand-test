@@ -150,6 +150,7 @@ class HandWorkbench(tk.Tk):
         self.radius = tk.DoubleVar(value=8.0)
         self.show_grid = tk.BooleanVar(value=not clay_mode)
         self.show_hand = tk.BooleanVar(value=True)
+        self.hand_debug = tk.BooleanVar(value=False)
         self.auto_demo = tk.BooleanVar(value=True)
         self.brush_radius = tk.DoubleVar(value=4.875)
         self.demo_depth = tk.DoubleVar(value=2.2)
@@ -411,6 +412,10 @@ class HandWorkbench(tk.Tk):
         self.gesture_label = self._stat("识别手势", "—")
         self.distance_label = self.label(panel, "")  # 保留统一快照界面，不占用侧栏空间。
         self.camera_panel = tk.Frame(panel, bg=PANEL)
+        self.demo_hand_controls = tk.Frame(panel, bg=PANEL)
+        self.button(self.demo_hand_controls, "张掌预览", lambda: self._action("demo_hand", pinching=False), compact=True).pack(side="left", padx=(0, 4))
+        self.button(self.demo_hand_controls, "捏合预览", lambda: self._action("demo_hand", pinching=True), compact=True).pack(side="left")
+        self.demo_hand_controls.pack(fill="x", padx=18, pady=(8, 0))
         self.preview = tk.Canvas(self.camera_panel, height=106, bg=BG, highlightthickness=0)
         self.preview.pack(fill="x")
         self.preview.bind("<Configure>", lambda event: self.draw_preview())
@@ -424,13 +429,14 @@ class HandWorkbench(tk.Tk):
         self.debug_button = self.button(panel, "显示与模型信息  +", self.toggle_debug, compact=True)
         self.debug_button.pack(fill="x", padx=16, pady=10)
         self.details_panel = tk.Frame(panel, bg=PANEL)
-        for title, variable in (("显示参考网格", self.show_grid), ("显示手部骨架", self.show_hand)):
+        for title, variable in (("显示参考网格", self.show_grid), ("显示三维手", self.show_hand),
+                                ("骨架调试模式", self.hand_debug)):
             tk.Checkbutton(self.details_panel, text=title, variable=variable, command=self.configure_request,
                            bg=PANEL, fg=MUTED, selectcolor=BG, activebackground=PANEL,
                            activeforeground=TEXT, font=self.font(9), bd=0).pack(anchor="w")
         self.debug_label = self.label(self.details_panel, "", 9, MUTED, justify="left", anchor="w")
         self.debug_label.pack(fill="x", pady=8)
-        self.note = self.label(panel, "真实手当前用于骨架预览。", 9, MUTED, wraplength=230, justify="left")
+        self.note = self.label(panel, "演示手不参与雕刻；摄像头模式显示真实手姿态。", 9, MUTED, wraplength=230, justify="left")
         self.note.pack(anchor="w", padx=18, pady=(2, 14))
 
     def _stat(self, title, value):
@@ -499,7 +505,8 @@ class HandWorkbench(tk.Tk):
         if self.clay_mode:
             self._action("configure", brush_radius_m=self.brush_radius.get() / 100,
                          demo_depth_m=self.demo_depth.get() / 100,
-                         grid=self.show_grid.get(), skeleton=self.show_hand.get())
+                         grid=self.show_grid.get(), skeleton=self.show_hand.get(),
+                         hand_style="skeleton" if self.hand_debug.get() else "solid")
             return
         self._action("configure", grab_radius_m=self.radius.get() / 100,
                      grid=self.show_grid.get(), skeleton=self.show_hand.get())
@@ -704,7 +711,9 @@ class HandWorkbench(tk.Tk):
         self.view_label.configure(text="画面暂未更新 · 恢复三维窗口或视角" if field(snap, "view_suspended", False) else "转盘上的灰陶泥坯")
         self.live_label.configure(text="●  输入异常" if error else "●  已就绪" if field(snap, "scene_rgb") is not None else "○  连接中",
                                   fg=YELLOW if error else ACCENT)
-        self.hand_label.configure(text=f"{len(hands)} 只手" if hands else "无输入" if source == "demo" else "未检测到")
+        self.hand_label.configure(
+            text="演示手（非相机）" if source == "demo" and hands
+            else f"{len(hands)} 只手" if hands else "未检测到")
         gestures = [
             "抹平" if field(h, "flattening", False)
             else "捏合" if field(h, "pinching")
@@ -712,7 +721,7 @@ class HandWorkbench(tk.Tk):
             else "自然姿态"
             for h in hands
         ]
-        self.gesture_label.configure(text=" / ".join(gestures) or "—")
+        self.gesture_label.configure(text=(" / ".join(gestures) + (" · 演示" if source == "demo" else "")) if gestures else "—")
         changed = field(snap, "changed_vertices", 0)
         flattening = field(snap, "flattening", False)
         flatten_active = field(snap, "flatten_active", False)
@@ -743,11 +752,14 @@ class HandWorkbench(tk.Tk):
             state="normal" if self.running and not self._stale() else "disabled")
         if source == "demo":
             self.camera_panel.pack_forget()
+            if not self.demo_hand_controls.winfo_manager():
+                self.demo_hand_controls.pack(fill="x", padx=self.px(18), pady=self.px(8), before=self.hint_label)
         elif not self.camera_panel.winfo_manager():
+            self.demo_hand_controls.pack_forget()
             self.camera_panel.pack(fill="x", padx=self.px(18), pady=self.px(10), before=self.hint_label)
         self.preview_caption.configure(text="无相机演示 · 未使用真实手" if source == "demo" else
                                        "摄像头预览" if self._camera_frame is not None else "输入源未提供图像")
-        self.note.configure(text="真实手会触发骨架和抹平；演示按钮无需摄像头。")
+        self.note.configure(text="演示手不参与雕刻；真实手可触发实体手与抹平。")
         self.applied_label.configure(text=f"当前：半径 {field(snap, 'brush_radius_m', .04875)*100:.1f} · 深度 {field(snap, 'demo_depth_m', .022)*100:.1f} 厘米")
         contact_text = (
             f"{contact_distance * 100:.1f} cm"

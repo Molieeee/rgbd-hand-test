@@ -8,7 +8,7 @@
 
 ```powershell
 cd D:\rgbd-hand-test\rgbd_hand\rgbd_hand
-$pythonExe = 'C:/Users/20981/.codex/environments/rgbd-hand-baseline/Scripts/python.exe'
+$pythonExe = '.venv/Scripts/python.exe'
 & $pythonExe -B -X utf8 clay_demo.py
 ```
 

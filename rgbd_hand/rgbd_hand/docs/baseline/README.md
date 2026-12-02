@@ -30,7 +30,7 @@
 
 ```powershell
 cd D:\rgbd-hand-test\rgbd_hand\rgbd_hand
-$pythonExe = 'C:/Users/20981/.codex/environments/rgbd-hand-baseline/Scripts/python.exe'
+$pythonExe = '.venv/Scripts/python.exe'
 & $pythonExe -X utf8 main.py --source webcam --view first
 & $pythonExe -X utf8 main.py --source webcam --view camera
 ```
@@ -105,7 +105,7 @@ $pythonExe = 'C:/Users/20981/.codex/environments/rgbd-hand-baseline/Scripts/pyth
 
 ```powershell
 cd D:\rgbd-hand-test\rgbd_hand\rgbd_hand
-$pythonExe = 'C:/Users/20981/.codex/environments/rgbd-hand-baseline/Scripts/python.exe'
+$pythonExe = '.venv/Scripts/python.exe'
 & $pythonExe -X utf8 docs/baseline/collect_baseline.py --view first --runs 2 --seconds 20 --output docs/baseline/retest-first
 & $pythonExe -X utf8 docs/baseline/collect_baseline.py --view camera --runs 2 --seconds 20 --output docs/baseline/retest-camera
 & $pythonExe -X utf8 docs/baseline/collect_baseline.py --view first --fixture --output docs/baseline/retest-fixture
