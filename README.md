@@ -1,12 +1,12 @@
 # rgbd-hand-test
 
-当前汇总版本包含陶艺工作室场景、白色手套模型及异常关键点保护。项目自带的本地 Python 3.10 环境位于 `rgbd_hand/rgbd_hand/.venv/`。
+当前汇总版本包含陶艺工作室场景、白色手套模型、异常关键点保护及四指并拢抹平手势。项目自带的本地 Python 3.10 环境位于仓库根目录的 `.venv/`。
 
 Windows 下双击根目录的 `start_workbench.cmd`，会自动使用该环境打开工作台，不依赖默认 Python 或旧测试目录。也可在 PowerShell 中运行：
 
 ```powershell
-cd D:\rgbd-hand-test\rgbd_hand\rgbd_hand
-.\.venv\Scripts\python.exe -B -X utf8 main.py
+cd "D:\大三\3D视觉课程\小组\rgbd-hand-test\rgbd_hand\rgbd_hand"
+..\..\.venv\Scripts\python.exe -B -X utf8 main.py
 ```
 
 默认无需摄像头，同时显示工作台与 Open3D 泥坯场景，并可预览白手套张掌和捏合。真实输入模式用 `start_workbench.cmd --source webcam`；原立方体抓取演示用 `start_workbench.cmd --scene cube --source webcam`。
