@@ -25,6 +25,7 @@ SCENE_M = np.diag([1.0, -1.0, -1.0])
 JOINT_COLOR = np.array([0.24, 0.72, 0.95])
 WRIST_COLOR = np.array([0.95, 0.55, 0.15])
 PINCH_COLOR = np.array([0.25, 0.95, 0.45])
+FLATTEN_COLOR = np.array([0.32, 0.72, 0.96])
 LINE_COLOR = np.array([0.78, 0.84, 0.90])
 OBJECT_COLOR = np.array([0.90, 0.35, 0.35])
 OBJECT_NEAR_COLOR = np.array([0.95, 0.75, 0.25])
@@ -60,6 +61,7 @@ class HandVisual:
         self.vis = vis
         self._positions = zeros.copy()
         self._pinching = False
+        self._flattening = False
         self.added = False
 
     def add(self) -> None:
@@ -78,7 +80,12 @@ class HandVisual:
             self.vis.remove_geometry(joint, reset_bounding_box=False)
         self.added = False
 
-    def update(self, points_cam: np.ndarray, pinching: bool) -> None:
+    def update(
+        self,
+        points_cam: np.ndarray,
+        pinching: bool,
+        flattening: bool = False,
+    ) -> None:
         points = to_scene(points_cam)
         if points.shape != (21, 3):
             return
@@ -91,11 +98,12 @@ class HandVisual:
                 joint.translate(delta, relative=True)
             self._positions[i] = points[i]
 
-        if pinching != self._pinching:
+        if pinching != self._pinching or flattening != self._flattening:
             self._pinching = pinching
-            color = PINCH_COLOR if pinching else JOINT_COLOR
-            for i in (THUMB_TIP, INDEX_TIP):
-                self.joints[i].paint_uniform_color(color)
+            self._flattening = flattening
+            color = PINCH_COLOR if pinching else FLATTEN_COLOR if flattening else JOINT_COLOR
+            for index, joint in enumerate(self.joints):
+                joint.paint_uniform_color(WRIST_COLOR if index == 0 else color)
 
         self.vis.update_geometry(self.skeleton)
         for joint in self.joints:
@@ -298,13 +306,17 @@ class Scene:
     # ---- 手 --------------------------------------------------------------
 
     def update_hands(
-        self, hands: Sequence[np.ndarray], pinching: Sequence[bool] | None = None
+        self,
+        hands: Sequence[np.ndarray],
+        pinching: Sequence[bool] | None = None,
+        flattening: Sequence[bool] | None = None,
     ) -> None:
         pinching = list(pinching) if pinching is not None else [False] * len(hands)
+        flattening = list(flattening) if flattening is not None else [False] * len(hands)
         for i, visual in enumerate(self.hands):
             if i < len(hands) and hands[i] is not None:
                 visual.add()
-                visual.update(hands[i], bool(pinching[i]))
+                visual.update(hands[i], bool(pinching[i]), bool(flattening[i]))
             else:
                 visual.remove()
 

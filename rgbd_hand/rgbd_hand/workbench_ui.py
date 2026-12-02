@@ -302,13 +302,16 @@ class HandWorkbench(tk.Tk):
         if self.clay_mode:
             self.dent_button = self.button(footer, "演示凹坑", lambda: self._action("dent"), True)
             self.dent_button.pack(side="left", padx=(12, 6), pady=10)
+            self.flatten_button = self.button(
+                footer, "演示抹平", lambda: self._action("demo_flatten"), compact=True)
+            self.flatten_button.pack(side="left", padx=4, pady=10)
             self.button(footer, "复位泥坯", self.reset_scene, compact=True).pack(side="left", padx=4)
             self.button(footer, "恢复视角", lambda: self._action("view"), compact=True).pack(side="left", padx=4)
             self.button(footer, "右转  ›", lambda: self._action("turn", angle=.15), compact=True).pack(side="right", padx=(4, 12))
             self.button(footer, "‹  左转", lambda: self._action("turn", angle=-.15), compact=True).pack(side="right", padx=4)
             guide = tk.Frame(frame, bg=BG)
             guide.pack(fill="x")
-            self.label(guide, "拖动旋转观察 · 滚轮缩放     /     演示凹坑使用固定位置，尚未接入手势雕刻", 9, MUTED, BG).pack(anchor="w", padx=14, pady=8)
+            self.label(guide, "拖动旋转观察 · 滚轮缩放     /     四指并拢、拇指张开，靠近泥坯抹动", 9, MUTED, BG).pack(anchor="w", padx=14, pady=8)
         else:
             self.label(footer, "  拖动物体 · 滚轮旋转", 9, MUTED).pack(side="left", padx=10, pady=10)
             self.button(footer, "重置场景  R", self.reset_scene, compact=True).pack(side="right", padx=8, pady=5)
@@ -508,7 +511,7 @@ class HandWorkbench(tk.Tk):
 
     def open_settings(self):
         if self.clay_mode:
-            self.notify("在右侧选择输入源、应用演示参数；真实手输入当前用于骨架显示，尚未接入雕刻")
+            self.notify("四指并拢、拇指外张并贴近泥坯前后抹动，即可触发局部抹平")
             return
         if self._settings is not None and self._settings.winfo_exists():
             self._settings.lift()
@@ -702,36 +705,65 @@ class HandWorkbench(tk.Tk):
         self.live_label.configure(text="●  输入异常" if error else "●  已就绪" if field(snap, "scene_rgb") is not None else "○  连接中",
                                   fg=YELLOW if error else ACCENT)
         self.hand_label.configure(text=f"{len(hands)} 只手" if hands else "无输入" if source == "demo" else "未检测到")
-        gestures = ["捏合" if field(h, "pinching") else "张掌" if field(h, "open_palm") else "自然姿态" for h in hands]
+        gestures = [
+            "抹平" if field(h, "flattening", False)
+            else "捏合" if field(h, "pinching")
+            else "张掌" if field(h, "open_palm")
+            else "自然姿态"
+            for h in hands
+        ]
         self.gesture_label.configure(text=" / ".join(gestures) or "—")
         changed = field(snap, "changed_vertices", 0)
-        self.object_label.configure(text="已变形" if changed else "初始圆柱", fg=ACCENT)
-        self.distance_label.configure(text="未接入拾取")
+        flattening = field(snap, "flattening", False)
+        flatten_active = field(snap, "flatten_active", False)
+        self.object_label.configure(
+            text="抹平中" if flatten_active else "已变形" if changed else "初始圆柱",
+            fg=ACCENT if flatten_active or changed else TEXT)
+        contact_distance = field(snap, "flatten_contact_distance_m")
+        self.distance_label.configure(
+            text=f"接触 {contact_distance * 100:.1f} cm"
+            if contact_distance is not None else "未接触")
         if error:
             hint, detail = "输入源需要检查", error
         elif self._stale():
             hint, detail = "场景快照已中断", "当前保留最后画面，请检查独立三维窗口。"
         elif not self.running:
             hint, detail = "已暂停", "可继续观察和复位；开始后可放置演示凹坑。"
+        elif flatten_active:
+            hint, detail = "抹平中", "保持四指并拢、拇指外张，贴着泥坯面缓慢抹动。"
+        elif flattening:
+            hint, detail = "已识别抹平手势", "再靠近泥坯表面即可开始局部整平。"
         else:
-            hint, detail = "泥坯与桌面已就绪", field(snap, "message", "正在连接三维场景…")
+            hint, detail = "四指并拢、拇指张开", field(
+                snap, "message", "靠近泥坯并抹动，松手或改变手势即可停止。")
         self.hint_label.configure(text=hint)
         self.hint_detail.configure(text=detail)
         self.dent_button.configure(state="normal" if self.running and not self._stale() else "disabled")
+        self.flatten_button.configure(
+            state="normal" if self.running and not self._stale() else "disabled")
         if source == "demo":
             self.camera_panel.pack_forget()
         elif not self.camera_panel.winfo_manager():
             self.camera_panel.pack(fill="x", padx=self.px(18), pady=self.px(10), before=self.hint_label)
         self.preview_caption.configure(text="无相机演示 · 未使用真实手" if source == "demo" else
                                        "摄像头预览" if self._camera_frame is not None else "输入源未提供图像")
-        self.note.configure(text="演示凹坑使用固定位置；真实手当前只显示骨架。")
+        self.note.configure(text="真实手会触发骨架和抹平；演示按钮无需摄像头。")
         self.applied_label.configure(text=f"当前：半径 {field(snap, 'brush_radius_m', .04875)*100:.1f} · 深度 {field(snap, 'demo_depth_m', .022)*100:.1f} 厘米")
-        self.debug_label.configure(text=f"顶点数        {field(snap, 'vertex_count', 0)}\n"
-                                       f"网格版本     {field(snap, 'mesh_version', 0)}\n"
-                                       f"变化顶点     {changed}\n"
-                                       f"实际半径     {field(snap, 'brush_radius_m', 0) * 100:.1f} cm\n"
-                                       f"实际深度     {field(snap, 'demo_depth_m', 0) * 100:.1f} cm")
+        contact_text = (
+            f"{contact_distance * 100:.1f} cm"
+            if contact_distance is not None else "未接触"
+        )
+        self.debug_label.configure(text=(
+            f"顶点数        {field(snap, 'vertex_count', 0)}\n"
+            f"网格版本     {field(snap, 'mesh_version', 0)}\n"
+            f"变化顶点     {changed}\n"
+            f"实际半径     {field(snap, 'brush_radius_m', 0) * 100:.1f} cm\n"
+            f"实际深度     {field(snap, 'demo_depth_m', 0) * 100:.1f} cm\n"
+            f"接触距离     {contact_text}"
+        ))
         status = f"{source_name} · {'真实深度' if field(snap, 'depth_enabled', False) else '无真实深度'} · {'泥坯已变形' if changed else '初始泥坯'}"
+        if flatten_active:
+            status += " · 抹平中"
         if source != "demo":
             status += f" · 输入 {field(snap, 'fps', 0):.1f} FPS"
         if not self.running:

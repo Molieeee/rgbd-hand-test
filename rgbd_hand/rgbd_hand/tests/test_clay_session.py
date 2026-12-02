@@ -48,6 +48,21 @@ class ClaySessionTests(unittest.TestCase):
         session.action({"type": "dent"})
         self.assertGreater(session.snapshot()["changed_vertices"], 0)
 
+    def test_demo_flatten_uses_same_controller_and_respects_pause(self):
+        session = ClaySession()
+        session.action({"type": "configure", "brush_radius_m": .035,
+                        "demo_depth_m": .012, "flatten_strength": .7})
+        session.action({"type": "demo_flatten"})
+        snapshot = session.snapshot()
+        self.assertGreater(snapshot["changed_vertices"], 0)
+        self.assertEqual(snapshot["flatten_strength"], .7)
+        self.assertFalse(snapshot["flatten_active"])
+
+        session.action({"type": "pause"})
+        version = session.clay.version
+        session.action({"type": "demo_flatten"})
+        self.assertEqual(session.clay.version, version)
+
     def test_parameters_are_clamped_and_invalid_values_rejected(self):
         session = ClaySession()
         session.action({"type": "configure", "brush_radius_m": 1, "demo_depth_m": -1})
