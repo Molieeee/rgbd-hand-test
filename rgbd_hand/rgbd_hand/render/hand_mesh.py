@@ -6,6 +6,7 @@ from .hand_asset import load_hand_asset, deform_hand
 
 HAND_COLOR = np.array([.87, .865, .85])
 PINCH_COLOR = np.array([.98, .84, .69])
+FLATTEN_COLOR = np.array([.72, .86, .98])
 
 
 class SolidHandVisual:
@@ -15,6 +16,7 @@ class SolidHandVisual:
         self.mesh = o3d.geometry.TriangleMesh()
         self._last_points = None
         self._last_pinching = None
+        self._last_flattening = None
         self._handedness = None
         self._asset = None
 
@@ -28,7 +30,13 @@ class SolidHandVisual:
             self.vis.remove_geometry(self.mesh, reset_bounding_box=False)
             self.added = False
 
-    def update(self, points_scene, pinching=False, handedness="right"):
+    def update(
+        self,
+        points_scene,
+        pinching=False,
+        handedness="right",
+        flattening=False,
+    ):
         points = np.asarray(points_scene, dtype=float)
         if points.shape != (21, 3) or not np.isfinite(points).all():
             self.remove()
@@ -41,7 +49,9 @@ class SolidHandVisual:
             return False
         handedness = handedness if handedness in ("left", "right") else "right"
         if (self._last_points is not None and np.array_equal(points, self._last_points)
-                and pinching == self._last_pinching and handedness == self._handedness):
+                and pinching == self._last_pinching
+                and flattening == self._last_flattening
+                and handedness == self._handedness):
             self.add()
             return True
         if handedness != self._handedness:
@@ -49,7 +59,8 @@ class SolidHandVisual:
             self.mesh.triangles = o3d.utility.Vector3iVector(self._asset["triangles"].copy())
             self._handedness = handedness
         self.mesh.vertices = o3d.utility.Vector3dVector(deform_hand(self._asset, points))
-        colors = np.tile(HAND_COLOR, (len(self._asset["vertices"]), 1))
+        base_color = FLATTEN_COLOR if flattening else HAND_COLOR
+        colors = np.tile(base_color, (len(self._asset["vertices"]), 1))
         if pinching:
             # 柔和的末端提示，保留白手套主体，不把整根手指染成警示色。
             names = ("thumb-phalanx-distal", "thumb-tip", "index-finger-phalanx-distal", "index-finger-tip")
@@ -60,6 +71,7 @@ class SolidHandVisual:
         self.mesh.compute_vertex_normals()
         self._last_points = points.copy()
         self._last_pinching = pinching
+        self._last_flattening = flattening
         self.add()
         self.vis.update_geometry(self.mesh)
         return True

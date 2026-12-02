@@ -1,4 +1,4 @@
-"""D01-D05：泥坯局部网格雕刻与平滑。
+"""D01-D05：泥坯局部网格雕刻、平滑与手势抹平。
 
 坐标约定：本模块的输入和输出全部是泥坯**局部坐标**（米），不接触相机坐标
 或场景位姿。E 负责射线拾取并把 ``PickResult.point_local`` /
@@ -21,6 +21,8 @@
   B 的圆柱接缝已经焊接，端面外环复用侧面顶点，因此接缝和端面天然无重复点。
 * D03 深度 ``rate * strength * dt``，逐帧、逐笔画双重限幅。
 * D04 预更新副本上的邻域均值：``v' = v + α w (mean(N(v)) - v)``。
+* 抹平：把笔刷邻域沿拾取法线的局部高度拉向加权目标高度，形成比邻域平滑
+  更明确的平面整平效果。
 * D05 笔画插值按笔刷半径的比例步进；``snapshot``/``restore`` 供撤销使用，
   撤销历史本身由 E 维护。
 """
@@ -46,6 +48,10 @@ MAX_STROKE_DEPTH_M = 0.012
 SMOOTH_RATE_PER_S = 4.0
 MAX_SMOOTH_ALPHA = 0.40
 MAX_SMOOTH_STEP_M = 0.0015
+# 抹平：沿拾取法线把局部高度压向一个低通目标平面。
+FLATTEN_RATE_PER_S = 3.2
+MAX_FLATTEN_ALPHA = 0.35
+MAX_FLATTEN_STEP_M = 0.0015
 # 选择参数：允许切平面后方一个半径以内的点（凹坑侧壁），背面仍被顶点法线排除。
 DEFAULT_SIDE_TOLERANCE = 1.0
 DEFAULT_NORMAL_COS_MIN = 0.10
@@ -740,6 +746,96 @@ def smooth(
     return _step_result(vertices, new_vertices, selection, 0.0, stroke_id, tool)
 
 
+def flatten(
+    vertices: Any,
+    pick: Any,
+    command: Any,
+    topology: Topology | None = None,
+    *,
+    selection: Selection | None = None,
+    stroke_start: Any = None,
+    side_tolerance: float = DEFAULT_SIDE_TOLERANCE,
+    normal_cos_min: float = DEFAULT_NORMAL_COS_MIN,
+    geodesic: bool = True,
+    max_stroke_depth_m: float | None = MAX_STROKE_DEPTH_M,
+    max_flatten_step_m: float | None = MAX_FLATTEN_STEP_M,
+) -> BrushResult:
+    """沿拾取法线把笔刷邻域整平到局部加权目标高度。
+
+    与 :func:`smooth` 的邻域均值不同，抹平先在笔刷内求一个目标高度，
+    再把所有选中点沿同一法线拉向这个平面。因此凹坑会被回填、凸起会被压平，
+    同时保留笔刷内部的高低起伏直到后续帧逐步收敛。
+    """
+    vertices = _as_vertices(vertices)
+    point_normal = _runtime_pick(pick)
+    if point_normal is None:
+        return _unchanged(vertices, "pick invalid")
+    fields = _command_fields(command)
+    if fields is None:
+        return _unchanged(vertices, "command missing")
+    tool, radius_value, strength_value, dt_value, stroke_id = fields
+    if tool != "flatten":
+        return _unchanged(vertices, f"tool {tool!r} is not flatten", stroke_id=stroke_id)
+
+    radius = _finite_float(radius_value)
+    if radius is None or radius <= 0:
+        return _unchanged(vertices, "radius_m invalid", stroke_id=stroke_id, tool=tool)
+    strength = _finite_float(strength_value)
+    if strength is None or strength <= 0:
+        return _unchanged(vertices, "strength invalid", stroke_id=stroke_id, tool=tool)
+    dt = _finite_float(dt_value)
+    if dt is None or dt <= 0:
+        return _unchanged(vertices, "dt invalid", stroke_id=stroke_id, tool=tool)
+    stroke_limit = _depth_limit(max_stroke_depth_m, "max_stroke_depth_m")
+    step_limit = _depth_limit(max_flatten_step_m, "max_flatten_step_m")
+    stroke_start = _validate_stroke_start(stroke_start, len(vertices))
+
+    point, normal = point_normal
+    if selection is None:
+        selection = select_vertices(
+            vertices,
+            point,
+            normal,
+            radius,
+            topology,
+            side_tolerance=side_tolerance,
+            normal_cos_min=normal_cos_min,
+            geodesic=geodesic,
+        )
+    else:
+        selection = _validate_selection(selection, len(vertices))
+    if len(selection) == 0:
+        return _unchanged(
+            vertices, "no vertices in brush", stroke_id=stroke_id, tool=tool
+        )
+
+    alpha = min(MAX_FLATTEN_ALPHA, FLATTEN_RATE_PER_S * min(strength, 1.0) * dt)
+    if alpha <= 0:
+        return _unchanged(vertices, "flatten alpha is zero", stroke_id=stroke_id, tool=tool)
+
+    indices = selection.indices
+    weights = selection.weights[indices]
+    heights = (vertices[indices] - point) @ normal
+    total_weight = float(weights.sum())
+    if total_weight <= 0.0:
+        return _unchanged(
+            vertices, "flatten weights are zero", stroke_id=stroke_id, tool=tool
+        )
+    target_height = float(np.dot(heights, weights) / total_weight)
+    delta = ((target_height - heights) * alpha * weights)[:, None] * normal[None, :]
+    if step_limit is not None:
+        magnitude = np.linalg.norm(delta, axis=1)
+        over = magnitude > step_limit
+        if over.any():
+            delta[over] *= (step_limit / magnitude[over])[:, None]
+
+    new_vertices = np.array(vertices, dtype=np.float64, copy=True)
+    new_vertices[indices] += delta
+    if stroke_start is not None:
+        _clamp_total(new_vertices, stroke_start, stroke_limit)
+    return _step_result(vertices, new_vertices, selection, 0.0, stroke_id, tool)
+
+
 def apply_brush(
     vertices: Any,
     pick: Any,
@@ -754,6 +850,7 @@ def apply_brush(
     max_step_depth_m: float | None = MAX_STEP_DEPTH_M,
     max_stroke_depth_m: float | None = MAX_STROKE_DEPTH_M,
     max_smooth_step_m: float | None = MAX_SMOOTH_STEP_M,
+    max_flatten_step_m: float | None = MAX_FLATTEN_STEP_M,
 ) -> BrushResult:
     """统一笔刷入口；E 的 controller 每帧调用一次并提交 ``res.vertices``。"""
     vertices = _as_vertices(vertices)
@@ -792,6 +889,20 @@ def apply_brush(
             geodesic=geodesic,
             max_stroke_depth_m=max_stroke_depth_m,
             max_smooth_step_m=max_smooth_step_m,
+        )
+    if tool == "flatten":
+        return flatten(
+            vertices,
+            pick,
+            command,
+            topology,
+            selection=selection,
+            stroke_start=stroke_start,
+            side_tolerance=side_tolerance,
+            normal_cos_min=normal_cos_min,
+            geodesic=geodesic,
+            max_stroke_depth_m=max_stroke_depth_m,
+            max_flatten_step_m=max_flatten_step_m,
         )
     return _unchanged(
         vertices, f"unknown tool {tool!r}", stroke_id=stroke_id, tool=tool
@@ -949,6 +1060,7 @@ __all__ = [
     "Topology",
     "apply_brush",
     "carve",
+    "flatten",
     "restore",
     "select_vertices",
     "smooth",

@@ -7,6 +7,7 @@
 - pinch : 拇指尖与食指尖靠近（比值 < PINCH_ON_RATIO）
 - fist  : 四个指尖都收向手腕
 - palm  : 四个指尖都明显伸展
+- flatten: 四指伸直并拢、拇指明显外张，模拟手掌或四指侧面抹平泥坯
 """
 from __future__ import annotations
 
@@ -29,6 +30,13 @@ STABLE_FRAMES = 2
 RELEASE_FRAMES = 10
 
 TIP_IDS = [8, 12, 16, 20]
+FOUR_FINGER_TIPS = (8, 12, 16, 20)
+FOUR_FINGER_MCPS = (INDEX_MCP, MIDDLE_MCP, PINKY_MCP)
+FLATTEN_FINGER_GAP_MAX = 0.30
+FLATTEN_THUMB_GAP_MIN = 0.65
+FLATTEN_EXTENSION_MIN = 1.45
+FLATTEN_STABLE_FRAMES = 3
+FLATTEN_RELEASE_FRAMES = 5
 
 
 def _normalize(v: np.ndarray) -> np.ndarray:
@@ -65,9 +73,14 @@ class GestureState:
     pinching: bool = False
     fist: bool = False
     open_palm: bool = False
+    flattening: bool = False
     pinch_ratio: float = 0.0
     extended_ratios: tuple[float, ...] = ()
+    flatten_finger_gap_ratio: float = 0.0
+    flatten_thumb_gap_ratio: float = 0.0
     pinch_point: Optional[np.ndarray] = None
+    flatten_point: Optional[np.ndarray] = None
+    flatten_normal: Optional[np.ndarray] = None
     hand_T: Optional[np.ndarray] = None
 
 
@@ -93,13 +106,19 @@ class GestureFSM:
         self._release_counter = 0
         self._fist_counter = 0
         self._palm_counter = 0
+        self.flattening = False
+        self._flatten_counter = 0
+        self._flatten_release_counter = 0
 
     def reset(self) -> None:
         self.pinching = False
+        self.flattening = False
         self._pinch_counter = 0
         self._release_counter = 0
         self._fist_counter = 0
         self._palm_counter = 0
+        self._flatten_counter = 0
+        self._flatten_release_counter = 0
 
     def update(self, pts: np.ndarray) -> GestureState:
         pts = np.asarray(pts, dtype=np.float64)
@@ -140,16 +159,55 @@ class GestureFSM:
         fist = self._fist_counter >= self.stable_frames
         palm = self._palm_counter >= self.stable_frames
 
+        adjacent_gaps = [
+            float(np.linalg.norm(pts[b] - pts[a])) / hand_size
+            for a, b in zip(FOUR_FINGER_TIPS[:-1], FOUR_FINGER_TIPS[1:])
+        ]
+        finger_gap_ratio = max(adjacent_gaps)
+        thumb_gap_ratio = pinch_ratio
+        raw_flatten = (
+            min(extended) > FLATTEN_EXTENSION_MIN
+            and finger_gap_ratio < FLATTEN_FINGER_GAP_MAX
+            and thumb_gap_ratio > FLATTEN_THUMB_GAP_MIN
+        )
+        if not self.flattening:
+            if raw_flatten:
+                self._flatten_counter += 1
+                if self._flatten_counter >= FLATTEN_STABLE_FRAMES:
+                    self.flattening = True
+                    self._flatten_counter = 0
+                    self._flatten_release_counter = 0
+            else:
+                self._flatten_counter = 0
+        elif raw_flatten:
+            self._flatten_release_counter = 0
+        else:
+            self._flatten_release_counter += 1
+            if self._flatten_release_counter >= FLATTEN_RELEASE_FRAMES:
+                self.flattening = False
+                self._flatten_release_counter = 0
+                self._flatten_counter = 0
+
         origin = pinch_point if self.pinching else np.mean(
             [pts[WRIST], pts[INDEX_MCP], pts[PINKY_MCP]], axis=0
         )
+        hand_T = _hand_frame(pts, origin)
+        finger_center = np.mean(pts[list(FOUR_FINGER_TIPS)], axis=0)
+        palm_center = np.mean(pts[list(FOUR_FINGER_MCPS)], axis=0)
+        flatten_point = 0.70 * finger_center + 0.30 * palm_center
+        flatten_normal = _hand_frame(pts, flatten_point)[:3, 2]
 
         return GestureState(
             pinching=self.pinching,
             fist=fist,
             open_palm=palm,
+            flattening=self.flattening,
             pinch_ratio=pinch_ratio,
             extended_ratios=extended,
+            flatten_finger_gap_ratio=finger_gap_ratio,
+            flatten_thumb_gap_ratio=thumb_gap_ratio,
             pinch_point=pinch_point,
-            hand_T=_hand_frame(pts, origin),
+            flatten_point=flatten_point if self.flattening else None,
+            flatten_normal=flatten_normal if self.flattening else None,
+            hand_T=hand_T,
         )

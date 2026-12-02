@@ -70,14 +70,21 @@ def build_source(args):
     raise SystemExit(f"未知数据源: {args.source}")
 
 
-def draw_hand_2d(image: np.ndarray, landmarks, pinching: bool, mirror: bool = False) -> None:
+def draw_hand_2d(
+    image: np.ndarray,
+    landmarks,
+    pinching: bool,
+    mirror: bool = False,
+    flattening: bool = False,
+) -> None:
     h, w = image.shape[:2]
     pts = [
         (int((1.0 - lm.x if mirror else lm.x) * w), int(lm.y * h))
         for lm in landmarks
     ]
 
-    line_color = (70, 220, 120) if pinching else (200, 200, 200)
+    line_color = ((70, 220, 120) if pinching else
+                  (80, 185, 245) if flattening else (200, 200, 200))
     for a, b in HAND_CONNECTIONS:
         cv2.line(image, pts[a], pts[b], line_color, 2, cv2.LINE_AA)
 

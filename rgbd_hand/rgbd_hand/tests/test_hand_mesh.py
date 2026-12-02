@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from render.hand_mesh import SolidHandVisual, PINCH_COLOR, HAND_COLOR
+from render.hand_mesh import SolidHandVisual, PINCH_COLOR, HAND_COLOR, FLATTEN_COLOR
 from render.hand_asset import load_hand_asset, deform_hand, demo_hand_points
 from render.scene import to_scene
 from workbench_ui import demo_hand
@@ -60,6 +60,20 @@ class HandMeshTests(unittest.TestCase):
         hand.update(np.zeros((21, 3)))
         self.assertTrue(np.isfinite(np.asarray(hand.mesh.vertices)).all())
         self.assertTrue(np.isfinite(np.asarray(hand.mesh.vertex_normals)).all())
+
+    def test_flattening_highlights_glove_without_rebuilding_mesh(self):
+        vis = FakeVisualizer()
+        hand = SolidHandVisual(vis)
+        points = to_scene(np.asarray(demo_hand()))
+        self.assertTrue(hand.update(points))
+        mesh = hand.mesh
+        self.assertTrue(hand.update(points, flattening=True))
+        self.assertIs(hand.mesh, mesh)
+        np.testing.assert_allclose(
+            np.asarray(mesh.vertex_colors),
+            np.tile(FLATTEN_COLOR, (len(mesh.vertices), 1)),
+            atol=1e-12,
+        )
 
     def test_both_hands_and_scale_have_finite_surfaces(self):
         for mirror in (-1, 1):
