@@ -72,6 +72,61 @@ class ClaySessionTests(unittest.TestCase):
             session.action({"type": "configure", "brush_radius_m": float("nan")})
         self.assertEqual(session.radius_m, .07)
 
+    def test_tool_rack_and_cube_demo_share_one_snapshot(self):
+        session = ClaySession()
+        session.action({"type": "tool_hover", "tool": "knife"})
+        self.assertEqual(session.snapshot()["tool_hovered"], "knife")
+        session.action({"type": "tool_select", "tool": "knife"})
+        self.assertEqual(session.snapshot()["tool_selected"], "knife")
+
+        session.action({"type": "demo_cube"})
+        snapshot = session.snapshot()
+        self.assertTrue(snapshot["object"]["grabbed"])
+        self.assertEqual(snapshot["object"]["kind"], "cube")
+        self.assertEqual(snapshot["tool_shelf"], [{"name": "knife", "label": "刻刀"}])
+
+        session.action({"type": "demo_cube"})
+        self.assertFalse(session.snapshot()["object"]["grabbed"])
+        session.update_cube([], .8)
+        self.assertLess(
+            session.object_T[1, 3],
+            session.initial_object_T[1, 3],
+        )
+
+        session.action({"type": "reset"})
+        snapshot = session.snapshot()
+        self.assertFalse(snapshot["object"]["grabbed"])
+        self.assertIsNone(snapshot["tool_selected"])
+        np.testing.assert_array_equal(
+            session.object_T,
+            session.initial_object_T,
+        )
+
+    def test_live_pinch_grabs_and_moves_cube(self):
+        session = ClaySession()
+        hand = np.eye(4)
+        hand[:3, 3] = session.object_T[:3, 3]
+        observation = {
+            "slot": 1,
+            "hand_T": hand,
+            "pinching": True,
+            "pinch_point": hand[:3, 3],
+        }
+        session.update_cube([observation], .01)
+        self.assertTrue(session.object_grabbed)
+
+        hand = hand.copy()
+        hand[:3, 3] += np.array([.06, -.08, 0.0])
+        observation.update(hand_T=hand, pinch_point=hand[:3, 3])
+        for _ in range(4):
+            session.update_cube([observation], .04)
+        self.assertTrue(session.object_grabbed)
+        np.testing.assert_allclose(
+            session.object_T[:3, 3],
+            hand[:3, 3],
+            atol=.002,
+        )
+
     def test_default_main_launches_clay_workbench(self):
         with patch("workbench_app.launch", return_value=0) as launch, patch("main.build_source") as capture:
             self.assertEqual(main.main([]), 0)

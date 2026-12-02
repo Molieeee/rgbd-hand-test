@@ -1,8 +1,9 @@
 """泥坯工作台与 RGB-D 手部三维交互。
 
-默认启动 Tk 工作台和独立 Open3D 泥坯场景，不访问摄像头。
---source webcam/orbbec/replay 将真实输入骨架显示到固定泥坯旁；
---no-ui 仅启动三维窗口；--scene cube 保留原立方体抓取演示。
+默认启动 Tk 工作台和独立 Open3D 统一场景，不访问摄像头。
+同一场景包含泥坯、刻刀工具架和可抓取方块；--source webcam/orbbec/replay
+将真实输入骨架接到同一场景；--no-ui 仅启动三维窗口；
+--scene cube 保留旧版独立立方体抓取演示。
 
 数据流：
 
@@ -108,7 +109,7 @@ def initial_object_T(position) -> np.ndarray:
 
 
 def parse_args(argv=None):
-    p = argparse.ArgumentParser(description="泥坯工作台（默认无相机）；--scene cube 使用原抓取演示")
+    p = argparse.ArgumentParser(description="统一手部工作台（默认无相机）；--scene cube 使用旧版独立抓取演示")
     p.add_argument("--source", choices=["demo", "webcam", "orbbec", "replay"], default=None,
                    help="泥坯默认 demo；原立方体演示默认 webcam")
     p.add_argument("--scene", choices=["clay", "cube"], default="clay")
@@ -123,7 +124,7 @@ def parse_args(argv=None):
     p.add_argument("--ema", type=float, default=0.7, help="EMA 系数，越大越平滑")
     p.add_argument("--grab-radius", type=float, default=0.08, help="抓取判定半径 (m)")
     p.add_argument("--object-pos", type=float, nargs=3, default=None,
-                   help="物体初始位置（相机坐标，米）；默认悬停在桌面上方")
+                   help="方块初始位置（相机坐标，米）；统一场景默认放在桌面右侧")
     p.add_argument("--table-top", type=float, default=TABLE_TOP,
                    help="桌面上表面在相机系中的 y (m，向下为正)")
     p.add_argument("--view", choices=["first", "camera"], default="first",

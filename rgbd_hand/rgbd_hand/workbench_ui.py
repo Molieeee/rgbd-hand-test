@@ -1,7 +1,8 @@
-"""泥坯工作台 UI；默认通过 workbench_app 连接真实 Open3D 后端。
+"""统一手部工作台 UI；默认通过 workbench_app 连接真实 Open3D 后端。
 
 运行 python workbench_ui.py 或 python main.py 均启动泥坯工作台。
---legacy-demo 保留原立方体 Canvas 模拟；--external 保留快照接入原型。
+主工作台统一提供泥坯抹平、刻刀工具架和方块抓取；--legacy-demo 保留原
+立方体 Canvas 模拟；--external 保留快照接入原型。
 
 运行：python workbench_ui.py
 默认需要项目 Open3D/NumPy 环境、tkinter 与 Pillow；原立方体 Canvas 原型仅需 tkinter。
@@ -306,7 +307,7 @@ class HandWorkbench(tk.Tk):
             self.flatten_button = self.button(
                 footer, "演示抹平", lambda: self._action("demo_flatten"), compact=True)
             self.flatten_button.pack(side="left", padx=4, pady=10)
-            self.button(footer, "复位泥坯", self.reset_scene, compact=True).pack(side="left", padx=4)
+            self.button(footer, "复位场景", self.reset_scene, compact=True).pack(side="left", padx=4)
             self.button(footer, "恢复视角", lambda: self._action("view"), compact=True).pack(side="left", padx=4)
             self.button(footer, "右转  ›", lambda: self._action("turn", angle=.15), compact=True).pack(side="right", padx=(4, 12))
             self.button(footer, "‹  左转", lambda: self._action("turn", angle=-.15), compact=True).pack(side="right", padx=4)
@@ -379,7 +380,7 @@ class HandWorkbench(tk.Tk):
         tk.Frame(self.side_content, height=1, bg=LINE).pack(fill="x", padx=18, pady=pady)
 
     def _build_studio_sidebar(self, panel):
-        self.label(panel, "工具参数", 12).pack(anchor="w", padx=18, pady=(18, 4))
+        self.label(panel, "笔刷与抓取", 12).pack(anchor="w", padx=18, pady=(18, 4))
         self.label(panel, "固定凹坑演示", 9, MUTED).pack(anchor="w", padx=18, pady=(0, 10))
         for title, variable, low, high in (("半径 / 厘米", self.brush_radius, 1, 7),
                                           ("深度 / 厘米", self.demo_depth, .1, 3)):
@@ -387,9 +388,39 @@ class HandWorkbench(tk.Tk):
             tk.Scale(panel, from_=low, to=high, resolution=.1, orient="horizontal", variable=variable,
                      bg=PANEL, fg=TEXT, troughcolor=BG, activebackground=ACCENT, sliderrelief="flat",
                      highlightthickness=0, bd=0, font=self.font(9)).pack(fill="x", padx=18, pady=(0, 8))
+        self.label(panel, "方块抓取半径 / 厘米", 10).pack(anchor="w", padx=18, pady=(4, 0))
+        tk.Scale(panel, from_=3, to=15, resolution=.5, orient="horizontal", variable=self.radius,
+                 bg=PANEL, fg=TEXT, troughcolor=BG, activebackground=ACCENT, sliderrelief="flat",
+                 highlightthickness=0, bd=0, font=self.font(9)).pack(fill="x", padx=18, pady=(0, 8))
         self.button(panel, "应用参数", self.configure_request, compact=True).pack(fill="x", padx=18, pady=(0, 5))
-        self.applied_label = self.label(panel, "当前：半径 4.9 · 深度 2.2 厘米", 9, MUTED)
+        self.applied_label = self.label(panel, "当前：半径 4.9 · 深度 2.2 · 抓取 8.0 厘米", 9, MUTED)
         self.applied_label.pack(anchor="w", padx=18, pady=(3, 14))
+        self._rule()
+        self.label(panel, "工具与物体", 11).pack(anchor="w", padx=18, pady=(14, 6))
+        self.tool_label = self._stat("工具架", "刻刀待取")
+        self.cube_label = self._stat("方块", "桌面")
+        interaction = tk.Frame(panel, bg=PANEL)
+        interaction.pack(fill="x", padx=14, pady=(4, 14))
+        interaction.columnconfigure(0, weight=1)
+        interaction.columnconfigure(1, weight=1)
+        for index, (text, action) in enumerate((
+            ("悬停刻刀", {"type": "tool_hover", "tool": "knife"}),
+            ("拿取刻刀", {"type": "tool_select", "tool": "knife"}),
+            ("放回刻刀", {"type": "tool_release"}),
+            ("演示抓取", {"type": "demo_cube"}),
+        )):
+            self.button(
+                interaction,
+                text,
+                lambda values=action: self._action(**values),
+                compact=True,
+            ).grid(
+                row=index // 2,
+                column=index % 2,
+                sticky="ew",
+                padx=self.px(4),
+                pady=self.px(4),
+            )
         self._rule()
         row = tk.Frame(panel, bg=PANEL)
         row.pack(fill="x", padx=18, pady=(14, 8))
@@ -505,6 +536,7 @@ class HandWorkbench(tk.Tk):
         if self.clay_mode:
             self._action("configure", brush_radius_m=self.brush_radius.get() / 100,
                          demo_depth_m=self.demo_depth.get() / 100,
+                         grab_radius_m=self.radius.get() / 100,
                          grid=self.show_grid.get(), skeleton=self.show_hand.get(),
                          hand_style="skeleton" if self.hand_debug.get() else "solid")
             return
@@ -518,7 +550,7 @@ class HandWorkbench(tk.Tk):
 
     def open_settings(self):
         if self.clay_mode:
-            self.notify("四指并拢、拇指外张并贴近泥坯前后抹动，即可触发局部抹平")
+            self.notify("捏合选工具或抓方块；四指并拢、拇指外张贴近泥坯可抹平")
             return
         if self._settings is not None and self._settings.winfo_exists():
             self._settings.lift()
@@ -725,6 +757,20 @@ class HandWorkbench(tk.Tk):
         changed = field(snap, "changed_vertices", 0)
         flattening = field(snap, "flattening", False)
         flatten_active = field(snap, "flatten_active", False)
+        obj = field(snap, "object", {})
+        grabbed = field(obj, "grabbed", False)
+        near = field(obj, "near", False)
+        selected_tool = field(snap, "tool_selected")
+        hovered_tool = field(snap, "tool_hovered")
+        self.tool_label.configure(
+            text="已选取刻刀" if selected_tool == "knife"
+            else "正在悬停刻刀" if hovered_tool == "knife" else "刻刀待取",
+            fg=ACCENT if selected_tool or hovered_tool else TEXT,
+        )
+        self.cube_label.configure(
+            text="已抓取" if grabbed else "可抓取" if near else "桌面",
+            fg=ACCENT if grabbed else YELLOW if near else TEXT,
+        )
         self.object_label.configure(
             text="抹平中" if flatten_active else "已变形" if changed else "初始圆柱",
             fg=ACCENT if flatten_active or changed else TEXT)
@@ -742,6 +788,12 @@ class HandWorkbench(tk.Tk):
             hint, detail = "抹平中", "保持四指并拢、拇指外张，贴着泥坯面缓慢抹动。"
         elif flattening:
             hint, detail = "已识别抹平手势", "再靠近泥坯表面即可开始局部整平。"
+        elif grabbed:
+            hint, detail = "方块已抓取", "移动捏合手可带动方块，松开拇指和食指即可释放。"
+        elif near:
+            hint, detail = "方块可抓取", "保持捏合手势，方块会吸附到指尖并跟随手部移动。"
+        elif selected_tool:
+            hint, detail = "刻刀已选取", "工具架操作已生效；可用捏合手势继续选择或抓取方块。"
         else:
             hint, detail = "四指并拢、拇指张开", field(
                 snap, "message", "靠近泥坯并抹动，松手或改变手势即可停止。")
@@ -760,22 +812,33 @@ class HandWorkbench(tk.Tk):
         self.preview_caption.configure(text="无相机演示 · 未使用真实手" if source == "demo" else
                                        "摄像头预览" if self._camera_frame is not None else "输入源未提供图像")
         self.note.configure(text="演示手不参与雕刻；真实手可触发实体手与抹平。")
-        self.applied_label.configure(text=f"当前：半径 {field(snap, 'brush_radius_m', .04875)*100:.1f} · 深度 {field(snap, 'demo_depth_m', .022)*100:.1f} 厘米")
+        self.applied_label.configure(text=(
+            f"当前：半径 {field(snap, 'brush_radius_m', .04875)*100:.1f} · "
+            f"深度 {field(snap, 'demo_depth_m', .022)*100:.1f} · "
+            f"抓取 {field(snap, 'grab_radius_m', .08)*100:.1f} 厘米"
+        ))
         contact_text = (
             f"{contact_distance * 100:.1f} cm"
             if contact_distance is not None else "未接触"
         )
+        cube_pos = field(obj, "center_m", (0, 0, 0))
         self.debug_label.configure(text=(
             f"顶点数        {field(snap, 'vertex_count', 0)}\n"
             f"网格版本     {field(snap, 'mesh_version', 0)}\n"
             f"变化顶点     {changed}\n"
             f"实际半径     {field(snap, 'brush_radius_m', 0) * 100:.1f} cm\n"
             f"实际深度     {field(snap, 'demo_depth_m', 0) * 100:.1f} cm\n"
-            f"接触距离     {contact_text}"
+            f"接触距离     {contact_text}\n"
+            f"方块位置     {cube_pos[0]:+.2f}, {cube_pos[1]:+.2f}, {cube_pos[2]:+.2f} m\n"
+            f"工具状态     {selected_tool or hovered_tool or '待取'}"
         ))
         status = f"{source_name} · {'真实深度' if field(snap, 'depth_enabled', False) else '无真实深度'} · {'泥坯已变形' if changed else '初始泥坯'}"
         if flatten_active:
             status += " · 抹平中"
+        if selected_tool:
+            status += " · 已取刻刀"
+        if grabbed:
+            status += " · 方块已抓取"
         if source != "demo":
             status += f" · 输入 {field(snap, 'fps', 0):.1f} FPS"
         if not self.running:

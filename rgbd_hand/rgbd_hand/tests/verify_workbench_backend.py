@@ -92,6 +92,8 @@ def main():
                 continue
             assert snap["scene_rgb"].shape == (480, 640, 3)
             assert snap["scene_rgb"].std() > 10
+            assert snap["object"]["kind"] == "cube"
+            assert snap["tool_shelf"] == [{"name": "knife", "label": "刻刀"}]
             if phase == 0:
                 initial = snap["scene_rgb"]
                 actions.put({"type": "source", "source": "replay"})
@@ -100,16 +102,23 @@ def main():
                 report["input_failure_preserves_scene"] = True
                 actions.put({"type": "configure", "brush_radius_m": .03, "demo_depth_m": .01})
                 actions.put({"type": "dent"})
+                actions.put({"type": "tool_hover", "tool": "knife"})
+                actions.put({"type": "tool_select", "tool": "knife"})
+                actions.put({"type": "demo_cube"})
                 actions.put({"type": "pause"})
                 phase = 2
             elif phase == 2 and not snap["running"] and snap["changed_vertices"]:
                 assert not np.array_equal(initial, snap["scene_rgb"])
                 assert snap["brush_radius_m"] == .03
-                report["demo_parameters_dent_and_pause"] = True
+                assert snap["tool_selected"] == "knife"
+                assert snap["object"]["grabbed"]
+                report["demo_parameters_dent_tool_cube_and_pause"] = True
                 actions.put({"type": "reset"})
                 phase = 3
             elif phase == 3 and not snap["changed_vertices"]:
                 assert not snap["running"]
+                assert snap["tool_selected"] is None
+                assert not snap["object"]["grabbed"]
                 report["reset_while_paused"] = True
                 actions.put({"type": "turn", "angle": .3})
                 actions.put({"type": "orbit", "dx": 30, "dy": 10})

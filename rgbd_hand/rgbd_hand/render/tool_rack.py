@@ -197,6 +197,10 @@ class ToolRack:
     def selected(self) -> str | None:
         return self._selected
 
+    @property
+    def hovered(self) -> str | None:
+        return self._hover
+
     def tool_positions(self) -> dict[str, np.ndarray]:
         return {name: tool.grab_point.copy() for name, tool in self.tools.items()}
 

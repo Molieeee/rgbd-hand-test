@@ -20,6 +20,7 @@ from perception.hand3d import HAND_CONNECTIONS, INDEX_TIP, THUMB_TIP
 from .clay_mesh import ClayMesh
 from .studio import add_studio, configure_studio_lighting
 from .hand_mesh import SolidHandVisual
+from .tool_rack import ToolRack
 
 SCENE_M = np.diag([1.0, -1.0, -1.0])
 
@@ -130,6 +131,8 @@ class Scene:
         table_center_z: float = 0.55,
         hfov_deg: float = 60.0,
         clay: ClayMesh | None = None,
+        show_box: bool | None = None,
+        show_tool_rack: bool = False,
     ):
         self.width = int(width)
         self.height = int(height)
@@ -175,13 +178,14 @@ class Scene:
         # 先把物体放到初始场景位置，再添加几何体。
         self.box.translate(np.array([0.0, 0.0, -self.focus_distance]), relative=True)
         self.clay = clay
+        self.show_box = (clay is None) if show_box is None else bool(show_box)
         self.clay_visual = None
         self._clay_version = -1
         self._clay_shape_version = -1
         self._initial_clay_pose = None
-        if clay is None:
+        if self.show_box:
             self.vis.add_geometry(self.box, reset_bounding_box=True)
-        else:
+        if clay is not None:
             self._initial_clay_pose = clay.pose_scene
             self.clay_visual = clay.mesh_scene()
             self._clay_normals = np.asarray(clay.mesh_local().vertex_normals).copy()
@@ -189,6 +193,14 @@ class Scene:
             self._clay_shape_version = clay.shape_version
             self.vis.add_geometry(self.clay_visual, reset_bounding_box=True)
         self._add_table()
+        self.tool_rack = None
+        if clay is not None and show_tool_rack:
+            self.tool_rack = ToolRack(
+                self.vis,
+                table_top=self.table_top,
+                table_center_z=self.table_center_z,
+            )
+            self.tool_rack.add()
         if clay is not None:
             self.set_grid_visible(False)
         self._frame_view()
@@ -388,7 +400,24 @@ class Scene:
                 color = OBJECT_COLOR
             self.box.paint_uniform_color(color)
 
-        self.vis.update_geometry(self.box)
+        if self.show_box:
+            self.vis.update_geometry(self.box)
+
+    # ---- 工具架 ----------------------------------------------------------
+
+    def set_tool_pointer(self, point_scene: np.ndarray | None) -> str | None:
+        if self.tool_rack is None:
+            return None
+        return self.tool_rack.set_pointer(point_scene)
+
+    def select_tool(self, name: str | None) -> str | None:
+        if self.tool_rack is None:
+            return None
+        return self.tool_rack.select(name)
+
+    def reset_tools(self) -> None:
+        if self.tool_rack is not None:
+            self.tool_rack.reset()
 
     # ---- 渲染 ------------------------------------------------------------
 

@@ -7,10 +7,14 @@ from types import SimpleNamespace
 import numpy as np
 
 from clay_demo import demo_dent
-from interaction import FlattenController
+from interaction import FallingObject, FlattenController, Manipulator
 from render import ClayMesh, Scene
 from render.scene import to_scene
 from render.studio import clay_studio_pose
+
+OBJECT_SIZE = .05
+OBJECT_CENTER = (.24, .155, .42)
+TOOL_LABELS = {"knife": "刻刀"}
 
 
 def preview_frame(image, previous=None):
@@ -23,8 +27,9 @@ def preview_frame(image, previous=None):
 
 
 class ClaySession:
-    """UI 与独立窗口共享的状态；固定凹坑仅用于显示联调。"""
-    def __init__(self, table_top=.18):
+    """UI 与独立窗口共享的泥坯、工具架和方块交互状态。"""
+    def __init__(self, table_top=.18, grab_radius=.08, object_center=None):
+        self.table_top = float(table_top)
         self.clay = ClayMesh(edge_rounding=.004)
         pose = clay_studio_pose(self.clay, table_top)
         self.clay.set_pose(pose)
@@ -47,18 +52,146 @@ class ClaySession:
         self.flatten_contact_distance_m = None
         self.flatten_stroke_id = 0
         self.message = "拖动观察泥坯，或点击下方「演示凹坑」体验形状变化。"
+        self.grab_radius = float(grab_radius)
+        self.initial_object_T = np.eye(4)
+        self.initial_object_T[:3, 3] = (
+            OBJECT_CENTER if object_center is None else object_center
+        )
+        self.object_T = self.initial_object_T.copy()
+        self.manipulator = Manipulator(grab_radius=self.grab_radius)
+        self.falling = FallingObject(
+            table_top=self.table_top,
+            table_x=(-.36, .36),
+            table_z=(.30, .80),
+        )
+        self.object_grabbed = False
+        self.object_near = False
+        self.object_pinch_distance_m = None
+        self.primary_hand_slot = None
+        self.demo_cube_held = False
+        self.hovered_tool = None
+        self.selected_tool = None
 
     def _update_brush_settings(self, action):
         radius = float(action.get("brush_radius_m", self.radius_m))
         depth = float(action.get("demo_depth_m", self.depth_m))
         strength = float(action.get("flatten_strength", self.flatten_strength))
-        if not np.isfinite([radius, depth, strength]).all():
+        grab_radius = float(action.get("grab_radius_m", self.grab_radius))
+        if not np.isfinite([radius, depth, strength, grab_radius]).all():
             raise ValueError("笔刷参数必须为有限数值")
         self.radius_m = float(np.clip(radius, .01, .07))
         self.depth_m = float(np.clip(depth, .001, .03))
         self.flatten_strength = float(np.clip(strength, .05, 1.0))
+        self.grab_radius = float(np.clip(grab_radius, .03, .15))
         self.flatten_controller.set_radius(self.radius_m)
         self.flatten_controller.set_strength(self.flatten_strength)
+        self.manipulator.grab_radius = self.grab_radius
+
+    def _reset_object(self):
+        self.object_T = self.initial_object_T.copy()
+        self.manipulator.reset()
+        self.falling.reset()
+        self.object_grabbed = False
+        self.object_near = False
+        self.object_pinch_distance_m = None
+        self.primary_hand_slot = None
+        self.demo_cube_held = False
+
+    def _end_flatten_stroke(self):
+        self.flatten_controller.reset()
+        self.flattening = False
+        self.flatten_active = False
+        self.flatten_contact_distance_m = None
+        self.flatten_stroke_id = 0
+
+    def demo_cube(self):
+        """无相机时演示抓取和释放，使用同一重力与地面约束。"""
+        if not self.running:
+            self.message = "已暂停；开始后才能演示抓取"
+            return
+        if self.demo_cube_held:
+            self.demo_cube_held = False
+            self.object_grabbed = False
+            self.message = "已释放方块；重力会把它放回桌面"
+            return
+        self.manipulator.reset()
+        self.falling.reset()
+        self.object_T = self.initial_object_T.copy()
+        self.object_T[:3, 3] += np.array([0.0, -.075, -.025])
+        self.object_grabbed = True
+        self.object_near = False
+        self.demo_cube_held = True
+        self.primary_hand_slot = -1
+        self.falling.active = True
+        self.message = "已抓起方块；再次点击可释放并观察掉落"
+
+    def update_cube(self, hands, dt):
+        """用真实手相对位姿更新方块抓取、移动和重力状态。"""
+        if self.demo_cube_held:
+            return
+        candidates = [
+            hand for hand in hands
+            if hand.get("hand_T") is not None
+            and np.asarray(hand["hand_T"]).shape == (4, 4)
+            and np.isfinite(hand["hand_T"]).all()
+        ]
+        primary = None
+
+        def distance_to_object(hand):
+            point = hand.get("pinch_point")
+            if point is None:
+                return np.inf
+            return float(np.linalg.norm(np.asarray(point) - self.object_T[:3, 3]))
+
+        if self.manipulator.grabbed:
+            if candidates:
+                nearest = min(candidates, key=distance_to_object)
+                if distance_to_object(nearest) <= max(self.grab_radius * 2.0, .12):
+                    primary = nearest
+        else:
+            pinching = [hand for hand in candidates if hand.get("pinching")]
+            if pinching:
+                primary = min(pinching, key=distance_to_object)
+            elif self.primary_hand_slot is not None:
+                primary = next(
+                    (hand for hand in candidates
+                     if hand.get("slot") == self.primary_hand_slot),
+                    None,
+                )
+            elif candidates:
+                primary = candidates[0]
+
+        if primary is not None:
+            pinch_distance = distance_to_object(primary)
+            self.object_T, self.object_grabbed = self.manipulator.update(
+                np.asarray(primary["hand_T"], dtype=np.float64),
+                bool(primary.get("pinching")),
+                self.object_T,
+                dt,
+            )
+            self.primary_hand_slot = primary.get("slot")
+            self.object_pinch_distance_m = (
+                pinch_distance if np.isfinite(pinch_distance) else None
+            )
+        else:
+            self.object_T, self.object_grabbed = self.manipulator.update_missing(
+                self.object_T, dt
+            )
+            self.object_pinch_distance_m = None
+            if not self.object_grabbed:
+                self.primary_hand_slot = None
+
+        self.object_near = (
+            not self.object_grabbed
+            and self.object_pinch_distance_m is not None
+            and self.object_pinch_distance_m < self.grab_radius
+        )
+        self.object_T = self.falling.update(
+            self.object_T,
+            self.object_grabbed,
+            dt,
+            OBJECT_SIZE / 2.0,
+        )
 
     def apply_flatten(self, contact_scene, palm_normal_scene, dt):
         """把一帧抹平手势交给控制器；无接触时结束当前笔画。"""
@@ -111,7 +244,7 @@ class ClaySession:
         if kind in ("start", "pause"):
             self.running = kind == "start"
             if not self.running:
-                self.flatten_controller.reset()
+                self._end_flatten_stroke()
         elif kind == "configure":
             style = action.get("hand_style", self.hand_style)
             if style not in ("solid", "skeleton"):
@@ -136,10 +269,13 @@ class ClaySession:
             self.flatten_controller.reset()
             self.demo_flatten(first_person)
         elif kind == "reset":
-            self.flatten_controller.reset()
+            self._end_flatten_stroke()
             self.clay.reset()
             self.clay.set_pose(self.initial_pose)
-            self.message = "已恢复初始圆柱和位姿"
+            self._reset_object()
+            self.hovered_tool = None
+            self.selected_tool = None
+            self.message = "已恢复初始泥坯、方块和工具状态"
         elif kind == "turn":
             angle = float(action.get("angle", .15))
             if not np.isfinite(angle):
@@ -150,6 +286,26 @@ class ClaySession:
             self.clay.set_pose(pose)
         elif kind == "demo_hand":
             self.demo_pinching = bool(action.get("pinching", False))
+        elif kind == "demo_cube":
+            self.demo_cube()
+        elif kind == "tool_hover":
+            name = action.get("tool")
+            if name not in TOOL_LABELS:
+                raise ValueError("未知工具")
+            self.hovered_tool = name
+            self.message = f"已悬停{TOOL_LABELS[name]}，点击「拿取刻刀」或用手捏合选取"
+        elif kind == "tool_select":
+            name = action.get("tool")
+            if name not in TOOL_LABELS:
+                raise ValueError("未知工具")
+            self.selected_tool = name
+            self.message = f"已选取{TOOL_LABELS[name]}，可继续抓取方块或点击「放回刻刀」"
+        elif kind == "tool_release":
+            self.selected_tool = None
+            self.message = "刻刀已放回工具架"
+        elif kind == "reset_cube":
+            self._reset_object()
+            self.message = "方块已回到桌面初始位置"
 
     def snapshot(self):
         center = self.clay.pose_scene[:3, 3] * [1, -1, -1]
@@ -165,12 +321,32 @@ class ClaySession:
                 "flatten_contact_distance_m": contact_distance,
                 "flatten_stroke_id": self.flatten_stroke_id,
                 "message": self.message, "hit": False, "sculpting": False,
-                "object": {"center_m": center.tolist(), "kind": "clay"}}
+                "object": {
+                    "center_m": self.object_T[:3, 3].tolist(),
+                    "pose_cam": self.object_T.tolist(),
+                    "kind": "cube",
+                    "grabbed": self.object_grabbed,
+                    "near": self.object_near,
+                    "gravity_active": self.falling.active,
+                },
+                "clay_center_m": center.tolist(),
+                "grab_radius_m": self.grab_radius,
+                "object_pinch_distance_m": self.object_pinch_distance_m,
+                "tool_shelf": [
+                    {"name": name, "label": label}
+                    for name, label in TOOL_LABELS.items()
+                ],
+                "tool_hovered": self.hovered_tool,
+                "tool_selected": self.selected_tool}
 
 
 def run_clay(args, publish=None, poll_actions=None, should_stop=None):
     """单独运行或由工作台子进程调用；publish/poll_actions 均为非阻塞接口。"""
-    session = ClaySession(args.table_top)
+    session = ClaySession(
+        args.table_top,
+        grab_radius=args.grab_radius,
+        object_center=args.object_pos,
+    )
     scene = source = landmarker = recorder = None
     selected_source = args.source
     error = ""
@@ -183,6 +359,8 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
     filters, fsms = [], []
     provider = depth_provider = None
     next_read = 0.0
+    pinch_previous = [False, False]
+    last_cube_update = time.perf_counter()
 
     def close_input():
         nonlocal source, landmarker, recorder, hands, camera, depth_enabled
@@ -206,7 +384,13 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
         try:
             from main import build_source
             from capture import Recorder
-            from perception import EMAFilter, HandLandmarkerWrapper, WebcamHand3D
+            from perception import (
+                EMAFilter,
+                HandLandmarkerWrapper,
+                WebcamHand3D,
+                assign_hand_slots,
+                handedness_label,
+            )
             from interaction import GestureFSM
             config = SimpleNamespace(**vars(args))
             config.source = name
@@ -223,11 +407,19 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
             print(error, flush=True)
 
     try:
-        scene = Scene(window_name="Clay Scene | D: demo dent  R: reset  V: view  Q: quit",
+        scene = Scene(window_name="Unified Scene | D dent  S flatten  T tool  C cube  R reset  Q quit",
                       clay=session.clay, width=args.width, height=args.height,
                       focus_distance=.5, look_at_y=args.table_top - session.clay.height / 2,
                       table_top=args.table_top, first_person=args.view == "first",
-                      eye_distance=args.eye_distance, eye_height=args.eye_height)
+                      eye_distance=args.eye_distance, eye_height=args.eye_height,
+                      show_box=True, show_tool_rack=True)
+        scene.update_object(session.object_T, session.object_grabbed, session.object_near)
+
+        def sync_tool_state():
+            if scene.tool_rack is None:
+                return
+            session.hovered_tool = scene.tool_rack.hovered
+            session.selected_tool = scene.tool_rack.selected
 
         def apply(action):
             if action.get("type") == "source":
@@ -241,8 +433,26 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                 scene.vis.get_view_control().rotate(float(action.get("dx", 0)), float(action.get("dy", 0)))
             elif action.get("type") == "zoom":
                 scene.vis.get_view_control().scale(1.0 if float(action.get("factor", 1)) < 1 else -1.0)
+            elif action.get("type") == "tool_hover":
+                name = action.get("tool")
+                if scene.tool_rack is None or name not in scene.tool_rack.tools:
+                    raise ValueError("未知工具")
+                scene.set_tool_pointer(scene.tool_rack.tool_positions()[name])
+                sync_tool_state()
+                session.action(action, scene.first_person)
+            elif action.get("type") == "tool_select":
+                name = action.get("tool")
+                scene.select_tool(name)
+                sync_tool_state()
+                session.action(action, scene.first_person)
+            elif action.get("type") == "tool_release":
+                scene.select_tool(None)
+                sync_tool_state()
+                session.action(action, scene.first_person)
             else:
                 session.action(action, scene.first_person)
+                if action.get("type") == "reset":
+                    scene.reset_tools()
                 scene.set_grid_visible(session.grid)
                 scene.update_clay()
 
@@ -255,10 +465,15 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
         for letter, action in (("D", {"type": "dent"}), ("S", {"type": "demo_flatten"}),
                                ("R", {"type": "reset"}),
                                ("V", {"type": "view"}), ("A", {"type": "turn", "angle": -.15}),
-                               ("F", {"type": "turn", "angle": .15})):
+                               ("F", {"type": "turn", "angle": .15}),
+                               ("T", {"type": "tool_select", "tool": "knife"}),
+                               ("H", {"type": "tool_hover", "tool": "knife"}),
+                               ("G", {"type": "tool_release"}),
+                               ("C", {"type": "demo_cube"})):
             scene.vis.register_key_callback(ord(letter), key(action))
         open_input(selected_source)
-        print("泥坯场景已启动：四指并拢+拇指外张抹平，D 凹坑，S 抹平演示，R 复位，A/F 转动，V 视角，Q 退出", flush=True)
+        print("统一场景已启动：D 凹坑，S 抹平，T/H/G 工具架，C 方块演示，"
+              "A/F 转动，V 视角，Q 退出", flush=True)
         while not (should_stop and should_stop()):
             quit_requested = False
             for action in (poll_actions() if poll_actions else []):
@@ -299,33 +514,78 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                         else:
                             provider.aspect = frame.color.shape[1] / frame.color.shape[0]
                             current_provider = provider
-                        hands = []
+                        hand_count = min(
+                            len(result.hand_landmarks),
+                            len(result.hand_world_landmarks),
+                            len(filters),
+                        )
+                        detected_handedness = getattr(result, "handedness", ()) or ()
+                        labels = [
+                            handedness_label(detected_handedness[i])
+                            if i < len(detected_handedness) else None
+                            for i in range(hand_count)
+                        ]
+                        assigned_slots = assign_hand_slots(labels, max_hands=len(filters))
+                        observations = [None] * len(filters)
+                        landmarks_by_slot = {}
                         for i, (landmarks, world) in enumerate(zip(
                                 result.hand_landmarks, result.hand_world_landmarks)):
-                            if i >= len(filters):
+                            if i >= hand_count:
                                 break
-                            points = filters[i].update(current_provider.to_camera3d(
+                            slot = assigned_slots[i]
+                            if slot is None:
+                                continue
+                            points = filters[slot].update(current_provider.to_camera3d(
                                 landmarks, world, frame.depth, frame.K))
-                            state = fsms[i].update(points)
-                            categories = getattr(result, "handedness", ()) or ()
-                            label = "right"
-                            if i < len(categories) and categories[i]:
-                                best = max(categories[i], key=lambda c: getattr(c, "score", 0))
-                                label = str(getattr(best, "category_name", "right")).lower()
-                            hands.append({"slot": i, "points_3d_m": points,
+                            state = fsms[slot].update(points)
+                            label = labels[i] or "right"
+                            observations[slot] = ({"slot": slot, "points_3d_m": points,
                                           "handedness": label,
                                           "pinching": state.pinching, "open_palm": state.open_palm,
                                           "fist": state.fist, "flattening": state.flattening,
                                           "pinch_ratio": state.pinch_ratio,
+                                          "pinch_point": state.pinch_point,
+                                          "hand_T": state.hand_T,
                                           "flatten_point": state.flatten_point,
                                           "flatten_normal": state.flatten_normal,
                                           "flatten_finger_gap_ratio": state.flatten_finger_gap_ratio,
                                           "flatten_thumb_gap_ratio": state.flatten_thumb_gap_ratio})
-                        for i in range(len(hands), len(filters)):
-                            filters[i].reset()
-                            fsms[i].reset()
+                            landmarks_by_slot[slot] = landmarks
+                        hands = [hand for hand in observations if hand is not None]
+                        for slot, observation in enumerate(observations):
+                            if observation is None:
+                                filters[slot].reset()
+                                fsms[slot].reset()
                         hand_dt = max(now - last_hand_update, .001)
                         last_hand_update = now
+                        pointer_candidates = []
+                        for hand in hands:
+                            point = hand.get("pinch_point")
+                            if point is not None:
+                                pointer_candidates.append(
+                                    (hand["slot"], to_scene(np.asarray(point)))
+                                )
+                        hands_by_slot = {hand["slot"]: hand for hand in hands}
+                        hovered = None
+                        if session.running:
+                            for slot, pointer in pointer_candidates:
+                                candidate = scene.set_tool_pointer(pointer)
+                                if candidate is not None:
+                                    hovered = candidate
+                                    hand = hands_by_slot[slot]
+                                    if hand.get("pinching") and not pinch_previous[slot]:
+                                        scene.select_tool(candidate)
+                                        session.message = "已通过捏合选取刻刀"
+                                    break
+                            if hovered is None:
+                                scene.set_tool_pointer(None)
+                            sync_tool_state()
+                        observed_slots = {hand["slot"] for hand in hands}
+                        for slot in range(len(pinch_previous)):
+                            pinch_previous[slot] = (
+                                bool(hands_by_slot[slot].get("pinching"))
+                                if slot in observed_slots else False
+                            )
                         flatten_candidates = []
                         for hand in hands:
                             contact = hand.get("flatten_point")
@@ -346,7 +606,8 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                         from main import draw_hand_2d
                         mirror = args.view == "first" and not args.no_mirror
                         camera = frame.color[:, ::-1].copy() if mirror else frame.color.copy()
-                        for landmarks, hand in zip(result.hand_landmarks, hands):
+                        for hand in hands:
+                            landmarks = landmarks_by_slot[hand["slot"]]
                             draw_hand_2d(
                                 camera,
                                 landmarks,
@@ -360,6 +621,16 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                 except Exception as exc:
                     close_input()
                     error = f"输入处理失败：{exc}"
+            now = time.perf_counter()
+            cube_dt = max(now - last_cube_update, .001)
+            last_cube_update = now
+            if session.running:
+                session.update_cube(hands, cube_dt)
+            scene.update_object(
+                session.object_T,
+                session.object_grabbed,
+                session.object_near,
+            )
             scene.set_hand_style(session.hand_style)
             scene.update_hands([h["points_3d_m"] for h in hands] if session.skeleton else [],
                                [h["pinching"] for h in hands] if session.skeleton else [],
