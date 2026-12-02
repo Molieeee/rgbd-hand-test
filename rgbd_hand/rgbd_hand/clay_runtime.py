@@ -342,6 +342,8 @@ class ClaySession:
 
 def run_clay(args, publish=None, poll_actions=None, should_stop=None):
     """单独运行或由工作台子进程调用；publish/poll_actions 均为非阻塞接口。"""
+    from perception import assign_hand_slots, handedness_label
+
     session = ClaySession(
         args.table_top,
         grab_radius=args.grab_radius,
@@ -388,8 +390,6 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                 EMAFilter,
                 HandLandmarkerWrapper,
                 WebcamHand3D,
-                assign_hand_slots,
-                handedness_label,
             )
             from interaction import GestureFSM
             config = SimpleNamespace(**vars(args))

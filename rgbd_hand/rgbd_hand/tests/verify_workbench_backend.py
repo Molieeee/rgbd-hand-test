@@ -82,6 +82,9 @@ def main():
     saw_hand = False
     initial = None
     report = {}
+    last_error = ""
+    last_source = None
+    last_hands = []
     deadline = time.monotonic() + 40
     try:
         while phase < 8 and time.monotonic() < deadline:
@@ -94,6 +97,9 @@ def main():
             assert snap["scene_rgb"].std() > 10
             assert snap["object"]["kind"] == "cube"
             assert snap["tool_shelf"] == [{"name": "knife", "label": "刻刀"}]
+            last_error = snap.get("error", "")
+            last_source = snap.get("source")
+            last_hands = snap.get("hands", [])
             if phase == 0:
                 initial = snap["scene_rgb"]
                 actions.put({"type": "source", "source": "replay"})
@@ -136,7 +142,10 @@ def main():
                     assert len(snap["hands"][0]["points_3d_m"]) == 21
                     assert snap["camera_bgr"].shape == (120, 160, 3)
                 if snap["error"]:
-                    assert saw_hand, "Synthetic hand/preview was never published"
+                    assert saw_hand, (
+                        "Synthetic hand/preview was never published: "
+                        f"source={last_source!r} hands={len(last_hands)} error={last_error!r}"
+                    )
                     assert not snap["hands"] and snap["camera_bgr"] is None
                     report["synthetic_input_hand_preview_and_end_cleanup"] = True
                     actions.put({"type": "source", "source": "demo"})
