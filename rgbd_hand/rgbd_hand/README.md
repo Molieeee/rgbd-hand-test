@@ -44,6 +44,8 @@ python main.py --scene cube --source webcam
 
 场景采用灰陶泥坯、双层陶艺转盘和浅木桌，参考网格默认关闭。工作台使用暖灰与鼠尾草绿配色，常用操作在视图下方，显示选项和模型数据可折叠。配置与坐标变化见 [陶艺工作室视觉更新](docs/clay/studio-design.md)。
 
+泥坯工作台默认显示白色手套实体手，使用本地 MIT WebXR 手模型；demo 模式可预览张掌和捏合，真实输入模式则跟随 21 点姿态。可在“显示与模型信息”中隐藏三维手或切换骨架调试。演示手不触发雕刻，详见 [实体手说明与模型来源](docs/clay/solid-hand.md)。
+
 `--source webcam/orbbec/replay` 将输入骨架显示到泥坯场景；当前没有接入射线拾取和手势雕刻，固定凹坑按钮仅用于显示联调。输入源失败不会关闭泥坯场景，可在侧栏切回 `demo`。回放目录通过 `--replay-dir` 指定。完整接入说明见 [泥坯工作台](docs/clay/workbench-integration.md)。
 
 以下立方体抓取、重力等说明对应 `--scene cube` 模式。
