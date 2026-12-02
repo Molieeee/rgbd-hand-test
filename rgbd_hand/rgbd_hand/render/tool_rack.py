@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 
 import numpy as np
@@ -112,6 +113,9 @@ class Tool:
     grab_point: np.ndarray
     home: np.ndarray
     center: np.ndarray
+    home_center: np.ndarray
+    local_mesh: o3d.geometry.TriangleMesh
+    tip_local: np.ndarray
 
 
 class ToolRack:
@@ -138,6 +142,10 @@ class ToolRack:
         self.tools: dict[str, Tool] = {}
         self._mat = None
         self._border = None
+        self._held_name: str | None = None
+        self._held_mesh: o3d.geometry.TriangleMesh | None = None
+        self._held_vertices: np.ndarray | None = None
+        self._held_normals: np.ndarray | None = None
 
     # ---- 构建 ---------------------------------------------------------
 
@@ -168,9 +176,12 @@ class ToolRack:
         # 工具底面比垫子高 2 mm，避免薄刀身与垫子顶面共面产生 z-fighting。
         base_y = self.top_y + 0.006
         specs = [
-            ("knife", "刻刀", _knife_mesh(), 0.0, 0.0, 0.12),
+            ("knife", "刻刀", _knife_mesh(), 0.0, 0.0, 0.12,
+             np.array([0.037, 0.0080, 0.0], dtype=np.float64)),
         ]
-        for name, label, mesh, x, z, yaw in specs:
+        for name, label, mesh, x, z, yaw, tip_local in specs:
+            local_mesh = copy.deepcopy(mesh)
+            local_mesh.compute_vertex_normals()
             home = np.array([x, base_y, self.mat_z + z], dtype=np.float64)
             rotation = o3d.geometry.get_rotation_matrix_from_xyz((0.0, yaw, 0.0))
             mesh.rotate(rotation, center=(0.0, 0.0, 0.0))
@@ -179,7 +190,10 @@ class ToolRack:
             grab_local = np.array([-0.060, 0.020, 0.0], dtype=np.float64)
             grab_point = rotation @ grab_local + home
             center = np.asarray(mesh.get_center(), dtype=np.float64)
-            self.tools[name] = Tool(name, label, mesh, grab_point, home, center)
+            self.tools[name] = Tool(
+                name, label, mesh, grab_point, home, center, center.copy(),
+                local_mesh, tip_local,
+            )
 
     def add(self) -> None:
         if self._added:
@@ -237,7 +251,9 @@ class ToolRack:
     def _refresh_rings(self) -> None:
         for name in self.tools:
             color = None
-            if name == self._selected:
+            if name == self._held_name:
+                color = None
+            elif name == self._selected:
                 color = SELECTED_COLOR
             elif name == self._hover:
                 color = HOVER_COLOR
@@ -275,10 +291,116 @@ class ToolRack:
             self._refresh_rings()
         return self._selected
 
+    @property
+    def held(self) -> str | None:
+        return self._held_name
+
+    def begin_hold(self, name: str) -> None:
+        """把工具从垫子上拿起来：隐藏原位网格，换成一个可自由摆姿态的副本。"""
+        if name not in self.tools:
+            raise ValueError(f"unknown tool: {name!r}")
+        if self._held_name == name:
+            return
+        if self._held_name is not None:
+            self.end_hold()
+        tool = self.tools[name]
+        self._held_name = name
+        self._held_mesh = copy.deepcopy(tool.local_mesh)
+        self._held_vertices = np.asarray(self._held_mesh.vertices).copy()
+        self._held_normals = np.asarray(self._held_mesh.vertex_normals).copy()
+        # 第一帧还没拿到指针位置时，先让副本停在垫子原位，避免出现在原点。
+        self._held_mesh.vertices = o3d.utility.Vector3dVector(
+            np.asarray(tool.mesh.vertices)
+        )
+        self._held_mesh.vertex_normals = o3d.utility.Vector3dVector(
+            np.asarray(tool.mesh.vertex_normals)
+        )
+        self.vis.add_geometry(self._held_mesh, reset_bounding_box=False)
+        self.vis.remove_geometry(tool.mesh, reset_bounding_box=False)
+        ring = self._rings.get(name)
+        if ring is not None and self._ring_added.get(name):
+            self.vis.remove_geometry(ring, reset_bounding_box=False)
+            self._ring_added[name] = False
+        self._refresh_rings()
+
+    def set_held_pose(self, tip_scene: np.ndarray, normal_scene: np.ndarray) -> None:
+        """让刀尖落在 tip_scene，刀身沿表面法线朝外（法线朝外时刀柄在表面外侧）。"""
+        if self._held_name is None or self._held_mesh is None:
+            return
+        tip = np.asarray(tip_scene, dtype=np.float64)
+        normal = np.asarray(normal_scene, dtype=np.float64)
+        if tip.shape != (3,) or normal.shape != (3,):
+            raise ValueError("tip and normal must be length-3 vectors")
+        length = float(np.linalg.norm(normal))
+        if not np.isfinite(tip).all() or not np.isfinite(normal).all() or length < 1e-9:
+            return
+        normal = normal / length
+        x_axis = -normal
+        up = np.array([0.0, 1.0, 0.0])
+        if abs(float(x_axis @ up)) > 0.95:
+            up = np.array([0.0, 0.0, 1.0])
+        y_axis = up - float(up @ x_axis) * x_axis
+        y_length = float(np.linalg.norm(y_axis))
+        if y_length < 1e-9:
+            return
+        y_axis /= y_length
+        z_axis = np.cross(x_axis, y_axis)
+        z_axis /= np.linalg.norm(z_axis)
+        y_axis = np.cross(z_axis, x_axis)
+        rotation = np.column_stack((x_axis, y_axis, z_axis))
+        tool = self.tools[self._held_name]
+        translation = tip - rotation @ tool.tip_local
+        self._held_mesh.vertices = o3d.utility.Vector3dVector(
+            self._held_vertices @ rotation.T + translation
+        )
+        self._held_mesh.vertex_normals = o3d.utility.Vector3dVector(
+            self._held_normals @ rotation.T
+        )
+        self.vis.update_geometry(self._held_mesh)
+
+    def end_hold(self) -> None:
+        if self._held_name is None:
+            return
+        name = self._held_name
+        if self._held_mesh is not None:
+            self.vis.remove_geometry(self._held_mesh, reset_bounding_box=False)
+        self._held_name = None
+        self._held_mesh = None
+        self._held_vertices = None
+        self._held_normals = None
+        if name in self.tools:
+            self.vis.add_geometry(self.tools[name].mesh, reset_bounding_box=False)
+        self._refresh_rings()
+
+    def set_tool_position(self, name: str, target_center: np.ndarray) -> None:
+        """把工具整体平移到目标中心（保留给不使用 begin_hold 的调用方）。"""
+        tool = self.tools[name]
+        target = np.asarray(target_center, dtype=np.float64)
+        if target.shape != (3,) or not np.isfinite(target).all():
+            raise ValueError("target_center must be a finite length-3 vector")
+        delta = target - tool.center
+        tool.mesh.translate(delta)
+        tool.center += delta
+        tool.grab_point += delta
+        ring = self._rings.get(name)
+        if ring is not None and self._ring_added.get(name):
+            ring.translate(delta)
+            self.vis.update_geometry(ring)
+        self.vis.update_geometry(tool.mesh)
+
+    def reset_tool(self, name: str | None = None) -> None:
+        """把工具放回垫子上的初始位置。"""
+        names = [name] if name is not None else list(self.tools)
+        for tool_name in names:
+            self.set_tool_position(tool_name, self.tools[tool_name].home_center)
+
     def release(self) -> None:
         self.select(None)
 
     def reset(self) -> None:
+        if self._held_name is not None:
+            self.end_hold()
+        self.reset_tool()
         self.release()
         self._hover = None
         self._refresh_rings()
