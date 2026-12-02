@@ -15,7 +15,7 @@ from render.studio import clay_studio_pose
 
 def demo_dent(clay, front_sign=-1, brush_radius=None, depth=None):
     """固定局部坐标的显示夹具，不是 D 的连续笔刷算法。"""
-    vertices = clay.initial_vertices
+    vertices = clay.initial_vertices.copy()
     center = np.array([0, 0, front_sign * clay.radius])
     distance = np.linalg.norm(vertices - center, axis=1)
     brush_radius = brush_radius if brush_radius is not None else min(clay.radius * .65, clay.height * .35)

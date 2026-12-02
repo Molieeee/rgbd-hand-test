@@ -17,6 +17,31 @@ OBJECT_CENTER = (.24, .155, .42)
 TOOL_LABELS = {"knife": "刻刀"}
 
 
+def get_index_T(pts):
+    p0, p5, p6, p7, p9 = pts[0], pts[5], pts[6], pts[7], pts[9]
+
+    # X轴：指向指尖方向
+    x_axis = p7 - p6
+    x_axis /= np.linalg.norm(x_axis)
+
+    # 手掌法线
+    v1 = p5 - p0
+    v2 = p9 - p0
+    normal = np.cross(v1, v2)
+    normal /= np.linalg.norm(normal)
+
+    # Z轴与Y轴
+    z_axis = np.cross(x_axis, normal)
+    z_axis /= np.linalg.norm(z_axis)
+    y_axis = np.cross(z_axis, x_axis)
+
+    T = np.eye(4)
+    T[:3, 0] = x_axis
+    T[:3, 1] = y_axis
+    T[:3, 2] = z_axis
+    T[:3, 3] = p6  # 原点绑定在食指近端关节
+    return T
+
 def preview_frame(image, previous=None):
     """最小化窗口可能返回空帧或纯背景，保留上一张有效画面。"""
     image = np.asarray(image)
@@ -211,7 +236,7 @@ class ClaySession:
     def demo_flatten(self, first_person=True):
         """无相机演示：先制造两处低起伏，再用同一抹平笔刷压平。"""
         sign = -1 if first_person else 1
-        vertices = self.clay.initial_vertices
+        vertices = self.clay.initial_vertices.copy()
         center = np.array([0.0, 0.0, sign * self.clay.radius])
         delta = vertices - center
         distance = np.linalg.norm(delta, axis=1)
@@ -221,8 +246,6 @@ class ClaySession:
         selected[self.clay.side_vertex_indices] = True
         selected &= sign * vertices[:, 2] > 0
         amplitude = min(self.depth_m * .45, .008)
-        vertices[selected, 2] -= sign * amplitude * weight[selected]
-        self.clay.set_vertices(vertices)
 
         pose = self.clay.pose_scene
         normal = np.array([0.0, 0.0, sign], dtype=np.float64)
@@ -238,6 +261,46 @@ class ClaySession:
         self.flatten_contact_distance_m = None
         self.flatten_stroke_id = 0
         self.message = "已演示一次抹平：低起伏沿接触面被逐步压平。"
+
+    def carve_at(self, tip_clay, knife_dir_clay, radius=0.015, depth=0.002):
+        """在粘土局部坐标系下，用球形笔刷削去表面顶点"""
+        if not self.running:
+            return False
+
+        vertices = self.clay.vertices_local.copy()
+        # 1. 计算每个顶点相对于刀尖的向量
+        v = vertices - tip_clay
+
+        # 2. 计算顶点在刀柄方向上的投影长度（判断是在刀尖前方还是后方）
+        proj = np.dot(v, knife_dir_clay)
+
+        # 3. 计算顶点到刀柄中心线的垂直距离
+        dist_perp = np.linalg.norm(v - proj[:, None] * knife_dir_clay, axis=1)
+
+        # 4. 判定条件：垂直距离小于半径，且投影在刀尖附近（后方 1cm 到 前方 3cm 的圆柱体内）
+        mask = (dist_perp < radius) & (proj > -0.01) & (proj < 0.03)
+
+        # 限制在侧表面（保护上下端面）
+        mask &= np.abs(vertices[:, 1]) < self.clay.height / 2 - 1e-4
+
+        if not np.any(mask):
+            return False
+
+        # 5. 权重：离刀柄中心线越近，削得越深
+        weight = np.maximum(0.0, 1.0 - (dist_perp[mask] / radius) ** 2) ** 2
+
+        # 6. 计算向内推的方向（保持指向圆柱中心轴，防止网格撕裂）
+        dir_x = -vertices[mask, 0]
+        dir_z = -vertices[mask, 2]
+        dist_xz = np.sqrt(dir_x ** 2 + dir_z ** 2)
+        dist_xz[dist_xz < 1e-6] = 1e-6
+
+        # 更新顶点位置
+        vertices[mask, 0] += (dir_x / dist_xz) * depth * weight
+        vertices[mask, 2] += (dir_z / dist_xz) * depth * weight
+
+        self.clay.set_vertices(vertices)
+        return True
 
     def action(self, action, first_person=True):
         kind = action.get("type")
@@ -349,6 +412,14 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
         grab_radius=args.grab_radius,
         object_center=args.object_pos,
     )
+    knife_grabbed = False
+    T_index_knife = None  # 记录刻刀相对食指的局部矩阵
+    grabbing_hand_slot = None  # 记录是哪只手抓的刀
+
+    # 坐标变换矩阵：相机系转场景系
+    M4 = np.diag([1.0, -1.0, -1.0, 1.0])
+    M3 = np.diag([1.0, -1.0, -1.0])
+
     scene = source = landmarker = recorder = None
     selected_source = args.source
     error = ""
@@ -399,7 +470,8 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
             recorder = Recorder(args.record) if args.record else None
             provider = WebcamHand3D(anchor_z=.5, aspect=args.width / args.height)
             depth_provider = None
-            filters = [EMAFilter(alpha=args.ema) for _ in range(2)]
+            alpha = 0.85 if name in ("orbbec", "replay") else args.ema
+            filters = [EMAFilter(alpha=alpha) for _ in range(2)]
             fsms = [GestureFSM() for _ in range(2)]
         except (Exception, SystemExit) as exc:
             close_input()
@@ -626,17 +698,118 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
             last_cube_update = now
             if session.running:
                 session.update_cube(hands, cube_dt)
+
+                left_hand = next((h for h in hands if h.get("handedness") == "left"), None)
+                if left_hand and left_hand.get("fist", False):
+                    angle = 1.5 * cube_dt  # 1.5 弧度/秒，如果觉得慢可以改大
+                    session.action({"type": "turn", "angle": angle}, scene.first_person)
+                    scene.update_clay()  # 立即刷新泥坯
+                    if "左手握拳：泥坯旋转中" not in session.message:
+                        session.message = "左手握拳：泥坯旋转中"
+                else:
+                    if "左手握拳：泥坯旋转中" in session.message:
+                        session.message = "已停止旋转"
+
+                if scene.tool_rack is not None:
+                    # 仅右手可绑定
+                    pinching_hand = next(
+                        (h for h in hands
+                         if h.get("pinching") and h.get("handedness") == "right"),
+                        None
+                    )
+
+
+                    if pinching_hand:
+                        pinch_point = pinching_hand["pinch_point"]
+                        knife_grab_scene = scene.tool_rack.tools["knife"].grab_point
+                        knife_grab_cam = M3 @ knife_grab_scene
+
+                        # 1. 抓取判定与相对位姿记录
+                        if not knife_grabbed:
+                            dist = np.linalg.norm(pinch_point - knife_grab_cam)
+                            if dist < session.grab_radius:
+                                knife_grabbed = True
+                                grabbing_hand_slot = pinching_hand["slot"]
+
+                                # 获取抓取瞬间的食指坐标系
+                                T_index = get_index_T(pinching_hand["points_3d_m"])
+
+                                # 获取刻刀的相机坐标系
+                                T_scene = scene.tool_rack.tools["knife"].T0
+                                T_knife_cam = np.eye(4)
+                                T_knife_cam[:3, :3] = M3 @ T_scene[:3, :3] @ M3
+                                T_knife_cam[:3, 3] = M3 @ T_scene[:3, 3]
+
+                                # 记录刻刀相对食指的位姿
+                                T_index_knife = np.linalg.inv(T_index) @ T_knife_cam
+                                session.message = "已绑定至右手食指"
+
+                        # 2. 跟随（实时更新食指坐标系并应用相对位姿）
+                        if knife_grabbed:
+                            T_index = get_index_T(pinching_hand["points_3d_m"])
+                            T_knife_cam = T_index @ T_index_knife
+
+                            T_scene = np.eye(4)
+                            T_scene[:3, :3] = M3 @ T_knife_cam[:3, :3] @ M3
+                            T_scene[:3, 3] = M3 @ T_knife_cam[:3, 3]
+
+                            scene.tool_rack.set_pose("knife", T_scene)
+
+                            p_tip_local = np.array([0.037, 0.008, 0.0])
+                            # 计算刀尖在场景坐标系下的位置
+                            p_tip_scene = T_scene[:3, :3] @ p_tip_local + T_scene[:3, 3]
+
+                            # 【新增】计算刀柄的朝向 (刻刀模型的局部X轴就是刀尖指向)
+                            knife_dir_local = np.array([1.0, 0.0, 0.0])
+                            knife_dir_scene = T_scene[:3, :3] @ knife_dir_local
+
+                            # 将刀尖和刀柄方向转到粘土自身局部坐标系
+                            pose = session.clay.pose_scene
+                            p_tip_clay = pose[:3, :3].T @ (p_tip_scene - pose[:3, 3])
+                            knife_dir_clay = pose[:3, :3].T @ knife_dir_scene
+                            knife_dir_clay /= np.linalg.norm(knife_dir_clay)  # 归一化
+
+                            # 判定是否在圆柱体表面附近
+                            r = np.linalg.norm(p_tip_clay[[0, 2]])
+                            in_height = np.abs(p_tip_clay[1]) < session.clay.height / 2
+
+                            # 稍微放宽点判定范围，确保刀身接触也能削
+                            if r < session.clay.radius + 0.02 and in_height:
+                                if depth_enabled:
+                                    carve_radius = 0.005
+                                    carve_depth = 0.001
+                                else:
+                                    carve_radius = 0.015
+                                    carve_depth = 0.002
+
+                                # 将朝向传进去
+                                if session.carve_at(p_tip_clay, knife_dir_clay, radius=carve_radius,
+                                                    depth=carve_depth * (cube_dt * 60)):
+                                    scene.update_clay()
+
+                    # 3. 松开判定
+                    if knife_grabbed and (pinching_hand is None):
+                        knife_grabbed = False
+                        T_index_knife = None
+                        grabbing_hand_slot = None
+                        scene.tool_rack.set_pose("knife", scene.tool_rack.tools["knife"].T0)
+                        session.message = "已松开刻刀，返回原位"
+
             scene.update_object(
                 session.object_T,
                 session.object_grabbed,
                 session.object_near,
             )
             scene.set_hand_style(session.hand_style)
-            scene.update_hands([h["points_3d_m"] for h in hands] if session.skeleton else [],
-                               [h["pinching"] for h in hands] if session.skeleton else [],
-                               [h.get("handedness", "right") for h in hands]
+            active_hands = [
+                h for h in hands
+                if not (knife_grabbed and h["slot"] == grabbing_hand_slot)
+            ]
+            scene.update_hands([h["points_3d_m"] for h in active_hands] if session.skeleton else [],
+                               [h["pinching"] for h in active_hands] if session.skeleton else [],
+                               [h.get("handedness", "right") for h in active_hands]
                                if session.skeleton else [],
-                               [h.get("flattening", False) for h in hands]
+                               [h.get("flattening", False) for h in active_hands]
                                if session.skeleton else [])
             if not scene.render():
                 break
