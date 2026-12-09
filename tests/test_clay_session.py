@@ -99,11 +99,11 @@ class ClaySessionTests(unittest.TestCase):
     def test_parameters_are_clamped_and_invalid_values_rejected(self):
         session = ClaySession()
         session.action({"type": "configure", "brush_radius_m": 1, "demo_depth_m": -1})
-        self.assertEqual(session.radius_m, .07)
+        self.assertEqual(session.radius_m, .01)
         self.assertEqual(session.depth_m, .001)
         with self.assertRaises(ValueError):
             session.action({"type": "configure", "brush_radius_m": float("nan")})
-        self.assertEqual(session.radius_m, .07)
+        self.assertEqual(session.radius_m, .01)
 
     def test_tool_rack_and_cube_demo_share_one_snapshot(self):
         session = ClaySession()

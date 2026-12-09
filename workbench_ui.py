@@ -154,7 +154,7 @@ class HandWorkbench(tk.Tk):
         self.show_hand = tk.BooleanVar(value=True)
         self.hand_debug = tk.BooleanVar(value=False)
         self.auto_demo = tk.BooleanVar(value=True)
-        self.brush_radius = tk.DoubleVar(value=4.875)
+        self.brush_radius = tk.DoubleVar(value=0.5)
         self.demo_depth = tk.DoubleVar(value=2.2)
         self.input_source = tk.StringVar(value="demo")
         self.input_label = tk.StringVar(value=SOURCE_NAMES["demo"])
@@ -376,19 +376,19 @@ class HandWorkbench(tk.Tk):
         tk.Frame(self.side_content, height=1, bg=LINE).pack(fill="x", padx=18, pady=pady)
 
     def _build_studio_sidebar(self, panel):
-        self.label(panel, "笔刷与抓取", 12).pack(anchor="w", padx=18, pady=(18, 4))
-        for title, variable, low, high in (("刀尖半径 / 厘米", self.brush_radius, 1, 7),
-                                          ("削深 / 厘米", self.demo_depth, .1, 3)):
-            self.label(panel, title, 10).pack(anchor="w", padx=18, pady=(4, 0))
-            tk.Scale(panel, from_=low, to=high, resolution=.1, orient="horizontal", variable=variable,
-                     bg=PANEL, fg=TEXT, troughcolor=BG, activebackground=ACCENT, sliderrelief="flat",
-                     highlightthickness=0, bd=0, font=self.font(9)).pack(fill="x", padx=18, pady=(0, 8))
+        self.label(panel, "刻刀与抓取", 12).pack(anchor="w", padx=18, pady=(18, 4))
+        self.label(panel, "布尔刻刀切削半径", 9, MUTED).pack(anchor="w", padx=18, pady=(0, 10))
+        self.label(panel, "刻刀半径 / 厘米", 10).pack(anchor="w", padx=18, pady=(4, 0))
+        tk.Scale(panel, from_=.2, to=1.0, resolution=.05, orient="horizontal",
+                 variable=self.brush_radius, command=lambda _value: self.configure_request(),
+                 bg=PANEL, fg=TEXT, troughcolor=BG, activebackground=ACCENT, sliderrelief="flat",
+                 highlightthickness=0, bd=0, font=self.font(9)).pack(fill="x", padx=18, pady=(0, 8))
         self.label(panel, "方块抓取半径 / 厘米", 10).pack(anchor="w", padx=18, pady=(4, 0))
         tk.Scale(panel, from_=3, to=15, resolution=.5, orient="horizontal", variable=self.radius,
                  bg=PANEL, fg=TEXT, troughcolor=BG, activebackground=ACCENT, sliderrelief="flat",
                  highlightthickness=0, bd=0, font=self.font(9)).pack(fill="x", padx=18, pady=(0, 8))
         self.button(panel, "应用参数", self.configure_request, compact=True).pack(fill="x", padx=18, pady=(0, 5))
-        self.applied_label = self.label(panel, "当前：半径 4.9 · 深度 2.2 · 抓取 8.0 厘米", 9, MUTED)
+        self.applied_label = self.label(panel, "当前：刻刀半径 0.50 厘米 · 抓取 8.0 厘米", 9, MUTED)
         self.applied_label.pack(anchor="w", padx=18, pady=(3, 14))
         self._rule()
         self.label(panel, "工具与物体", 11).pack(anchor="w", padx=18, pady=(14, 6))
@@ -547,7 +547,7 @@ class HandWorkbench(tk.Tk):
 
     def open_settings(self):
         if self.clay_mode:
-            self.notify("捏合选择细刻刀或宽刃刻刀；拿起后贴近泥坯即可雕刻")
+            self.notify("捏合拿起刻刀，靠近泥坯沿表面移动即可切削")
             return
         if self._settings is not None and self._settings.winfo_exists():
             self._settings.lift()
@@ -797,10 +797,9 @@ class HandWorkbench(tk.Tk):
             self.camera_panel.pack(fill="x", padx=self.px(18), pady=self.px(10), before=self.hint_label)
         self.preview_caption.configure(text="无相机演示 · 未使用真实手" if source == "demo" else
                                        "摄像头预览" if self._camera_frame is not None else "输入源未提供图像")
-        self.note.configure(text="演示手不参与雕刻；真实手捏合可拿取两把刻刀。")
+        self.note.configure(text="演示手不参与雕刻；真实手捏合拿起刻刀后靠近泥坯切削。")
         self.applied_label.configure(text=(
-            f"当前：半径 {field(snap, 'brush_radius_m', .04875)*100:.1f} · "
-            f"深度 {field(snap, 'demo_depth_m', .022)*100:.1f} · "
+            f"当前：细刻刀半径 {field(snap, 'brush_radius_m', .005)*100:.2f} 厘米 · "
             f"抓取 {field(snap, 'grab_radius_m', .08)*100:.1f} 厘米"
         ))
         cube_pos = field(obj, "center_m", (0, 0, 0))
@@ -809,8 +808,8 @@ class HandWorkbench(tk.Tk):
             f"网格版本     {field(snap, 'mesh_version', 0)}\n"
             f"切削次数     {changed}\n"
             f"拓扑版本     {field(snap, 'topology_version', 0)}\n"
-            f"实际半径     {field(snap, 'brush_radius_m', 0) * 100:.1f} cm\n"
-            f"实际深度     {field(snap, 'demo_depth_m', 0) * 100:.1f} cm\n"
+            f"细刻刀半径   {field(snap, 'brush_radius_m', 0) * 100:.2f} cm\n"
+            f"宽刃刀       固定刀刃扫掠\n"
             f"方块位置     {cube_pos[0]:+.2f}, {cube_pos[1]:+.2f}, {cube_pos[2]:+.2f} m\n"
             f"工具状态     {selected_tool or hovered_tool or '待取'}"
         ))

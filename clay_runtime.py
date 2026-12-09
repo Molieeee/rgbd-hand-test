@@ -5,6 +5,7 @@ import time
 from types import SimpleNamespace
 
 import numpy as np
+import open3d as o3d
 
 from interaction import FallingObject, Manipulator
 from render import BooleanClay, Scene
@@ -65,14 +66,18 @@ class ClaySession:
         self.clay.set_pose(pose)
         self.initial_pose = pose.copy()
         self.running = True
-        self.radius_m = .04875
-        self.depth_m = .022
+        self.radius_m = .005
+        self.depth_m = .002
         self.skeleton = True
         self.hand_style = "solid"
         self.demo_pinching = False
         self.grid = False
         self.message = "捏合拿起刻刀，靠近泥坯直接切削"
         self._boolean_last_tip = None
+        self._boolean_base_manifold = None
+        self._boolean_base_vertices = None
+        self._boolean_base_scene = None
+        self._boolean_cutter_union = None
         self._boolean_cut_count = 0
         self.grab_radius = float(grab_radius)
         self.initial_object_T = np.eye(4)
@@ -100,7 +105,8 @@ class ClaySession:
         grab_radius = float(action.get("grab_radius_m", self.grab_radius))
         if not np.isfinite([radius, depth, grab_radius]).all():
             raise ValueError("笔刷参数必须为有限数值")
-        self.radius_m = float(np.clip(radius, .01, .07))
+        # 布尔刻刀的直接切削半径（米）：2–10 mm
+        self.radius_m = float(np.clip(radius, .002, .010))
         self.depth_m = float(np.clip(depth, .001, .03))
         self.grab_radius = float(np.clip(grab_radius, .03, .15))
         self.manipulator.grab_radius = self.grab_radius
@@ -204,54 +210,129 @@ class ClaySession:
             OBJECT_SIZE / 2.0,
         )
 
-    def carve_at(self, tip_clay, knife_dir_clay, radius=0.015, depth=0.002):
-        """用布尔刀体沿刀尖轨迹挖去陶泥，允许拓扑变化。"""
-        if not self.running:
-            return False
+    def reset_boolean_stroke(self):
+        self._boolean_last_tip = None
+        self._boolean_base_manifold = None
+        self._boolean_base_vertices = None
+        self._boolean_base_scene = None
+        self._boolean_cutter_union = None
 
+    def distance_to_clay(self, point_local) -> float:
+        """刀尖到当前泥坯表面的近似距离，用于判断碰到/离开。"""
+        from scipy.spatial import cKDTree
+
+        vertices = self.clay.vertices_local
+        if len(vertices) == 0:
+            return float("inf")
+        distance, _ = cKDTree(vertices).query(
+            np.asarray(point_local, dtype=np.float64)
+        )
+        return float(distance)
+
+    def _boolean_carve(self, tip_clay, knife_dir_clay, radius, depth):
+        """用布尔差刀具沿刀尖轨迹切削；一笔只挖一层。"""
         import trimesh
 
         tip = np.asarray(tip_clay, dtype=np.float64)
         direction = np.asarray(knife_dir_clay, dtype=np.float64)
-        if (tip.shape != (3,) or direction.shape != (3,)
-                or not np.isfinite(tip).all() or not np.isfinite(direction).all()):
-            return False
         length = float(np.linalg.norm(direction))
         if length < 1e-9:
             direction = np.array([0.0, 0.0, -1.0])
         else:
             direction /= length
-        cutter_radius = float(np.clip(
-            max(float(radius) * 0.5, float(depth) * 1.5),
-            0.0030,
-            0.0080,
-        ))
+        # UI 的“刻刀半径”直接对应 cutter 半径（2–10 mm）。
+        cutter_radius = float(np.clip(radius, 0.0020, 0.0100))
+
+        if self._boolean_base_manifold is None:
+            self._boolean_base_manifold = self.clay.snapshot_manifold()
+            self._boolean_base_vertices = self.clay.vertices_local.copy()
+            base_scene = o3d.t.geometry.RaycastingScene()
+            base_scene.add_triangles(
+                o3d.t.geometry.TriangleMesh(
+                    o3d.core.Tensor(
+                        np.asarray(self._boolean_base_vertices, dtype=np.float32),
+                        dtype=o3d.core.Dtype.Float32,
+                    ),
+                    o3d.core.Tensor(
+                        np.asarray(self.clay.triangles, dtype=np.uint32),
+                        dtype=o3d.core.Dtype.UInt32,
+                    ),
+                )
+            )
+            self._boolean_base_scene = base_scene
+            self._boolean_cutter_union = None
+
+        if self._boolean_base_scene is None:
+            return False
+        closest = self._boolean_base_scene.compute_closest_points(
+            o3d.core.Tensor(
+                [tip.astype(np.float32)],
+                dtype=o3d.core.Dtype.Float32,
+            )
+        )["points"].numpy()
+        target = np.asarray(closest[0], dtype=np.float64)
+        if float(np.linalg.norm(target - tip)) > 0.015:
+            return False
         last = self._boolean_last_tip
-        move = 0.0 if last is None else float(np.linalg.norm(tip - last))
-        if last is not None and 0.0005 < move < 0.040:
+        if last is None:
+            cut_point = target
+        else:
+            cut_point = 0.5 * target + 0.5 * last
+        move = (
+            float("inf")
+            if last is None
+            else float(np.linalg.norm(cut_point - last))
+        )
+
+        if last is None:
+            cutter = trimesh.creation.icosphere(
+                subdivisions=2, radius=cutter_radius
+            )
+            cutter.apply_translation(cut_point)
+        else:
+            if move < 0.0005:
+                return False
+            if move > 0.040:
+                self.reset_boolean_stroke()
+                return False
             cutter = trimesh.creation.capsule(
-                height=move,
-                radius=cutter_radius,
-                count=[8, 8],
+                height=move, radius=cutter_radius, count=[8, 8]
             )
             rotation = trimesh.geometry.align_vectors(
-                [0.0, 0.0, 1.0],
-                (tip - last) / move,
+                [0.0, 0.0, 1.0], (cut_point - last) / move
             )
             cutter.apply_transform(rotation)
-            cutter.apply_translation((tip + last) / 2.0)
-        else:
-            cutter = trimesh.creation.icosphere(
-                subdivisions=2,
-                radius=cutter_radius,
-            )
-            cutter.apply_translation(tip)
-        if not self.clay.subtract(cutter):
+            cutter.apply_translation(last)
+
+        cutter_manifold = BooleanClay.cutter_manifold(cutter)
+        if cutter_manifold is None:
             return False
-        self._boolean_last_tip = tip.copy()
+        try:
+            self._boolean_cutter_union = (
+                cutter_manifold
+                if self._boolean_cutter_union is None
+                else self._boolean_cutter_union + cutter_manifold
+            )
+        except Exception as exc:
+            self.message = f"布尔并集失败：{exc}"
+            return False
+
+        if not self.clay.apply_union_cut(
+            self._boolean_base_manifold, self._boolean_cutter_union
+        ):
+            return False
+        self._boolean_last_tip = cut_point.copy()
         self._boolean_cut_count += 1
-        self.message = "刻刀正沿刀尖轨迹直接切削陶泥"
+        self.message = (
+            f"布尔切削中：刻刀半径 {cutter_radius * 1000:.1f} mm，一笔只挖一层。"
+        )
         return True
+
+    def carve_at(self, tip_clay, knife_dir_clay, radius=0.005, depth=0.002):
+        """沿刀尖轨迹用布尔刀体直接切削泥坯。"""
+        if not self.running:
+            return False
+        return self._boolean_carve(tip_clay, knife_dir_clay, radius, depth)
 
     def blade_touches_clay(
             self,
@@ -372,7 +453,7 @@ class ClaySession:
         if kind in ("start", "pause"):
             self.running = kind == "start"
             if not self.running:
-                self._boolean_last_tip = None
+                self.reset_boolean_stroke()
         elif kind == "configure":
             style = action.get("hand_style", self.hand_style)
             if style not in ("solid", "skeleton"):
@@ -400,7 +481,7 @@ class ClaySession:
         elif kind == "reset":
             self.clay.reset()
             self.clay.set_pose(self.initial_pose)
-            self._boolean_last_tip = None
+            self.reset_boolean_stroke()
             self._boolean_cut_count = 0
             self._reset_object()
             self.hovered_tool = None
@@ -432,7 +513,7 @@ class ClaySession:
             self.message = f"已选取{TOOL_LABELS[name]}，可继续抓取方块或点击「放回刻刀」"
         elif kind == "tool_release":
             self.selected_tool = None
-            self._boolean_last_tip = None
+            self.reset_boolean_stroke()
             self.message = "刻刀已放回工具架"
         elif kind == "reset_cube":
             self._reset_object()
@@ -484,6 +565,9 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
     grabbing_hand_slot = None
     last_wide_root_clay = None
     last_wide_tip_clay = None
+    knife_missing_frames = 0
+    knife_on_clay = False
+    clay_missing_frames = 0
 
     # 坐标变换矩阵：相机系转场景系
     M4 = np.diag([1.0, -1.0, -1.0, 1.0])
@@ -569,20 +653,35 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
             T_tool_cam[:3, 3] = M3 @ T_scene[:3, 3]
             return T_tool_cam
 
+        def end_clay_contact():
+            """离开泥坯：结束当前笔画、平滑并重置起点快照。"""
+            nonlocal knife_on_clay, clay_missing_frames
+            if not knife_on_clay:
+                return
+            knife_on_clay = False
+            clay_missing_frames = 0
+            if session.clay.smooth_surface(iterations=3):
+                scene.update_clay()
+            session.reset_boolean_stroke()
+            session.message = "已离开泥坯，这一笔已平滑"
+
         def release_active_tool(message=None):
             nonlocal active_tool, T_index_tool, grabbing_hand_slot
             nonlocal last_wide_root_clay, last_wide_tip_clay
+            nonlocal knife_missing_frames
             if active_tool is None:
                 return
+            end_clay_contact()
             released = active_tool
             scene.tool_rack.set_pose(released, scene.tool_rack.tools[released].T0)
             scene.select_tool(None)
             active_tool = None
             T_index_tool = None
             grabbing_hand_slot = None
+            knife_missing_frames = 0
             last_wide_root_clay = None
             last_wide_tip_clay = None
-            session._boolean_last_tip = None
+            session.reset_boolean_stroke()
             session.message = message or f"已松开{TOOL_LABELS[released]}，返回原位"
 
         def apply(action):
@@ -788,6 +887,7 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                     if "左手握拳：泥坯旋转中" in session.message:
                         session.message = "已停止旋转"
 
+                tip_on_clay = False
                 if scene.tool_rack is not None:
                     if active_tool is None:
                         pinching_hand = next(
@@ -813,6 +913,7 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                         grab_distance, grabbed_tool = min(grab_candidates)
                         if grab_distance < session.grab_radius:
                             active_tool = grabbed_tool
+                            knife_missing_frames = 0
                             grabbing_hand_slot = pinching_hand["slot"]
                             T_index = get_index_T(pinching_hand["points_3d_m"])
                             T_tool_cam_init = camera_pose(active_tool)
@@ -849,9 +950,11 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                                 p_tip_clay,
                             )
                         else:
-                            r = np.linalg.norm(p_tip_clay[[0, 2]])
-                            in_height = abs(float(p_tip_clay[1])) < session.clay.height / 2
-                            in_contact = r < session.clay.radius + 0.02 and in_height
+                            # 刀尖到当前表面的真实距离，能识别真正的抬笔。
+                            in_contact = (
+                                session.distance_to_clay(p_tip_clay) <= 0.008
+                            )
+                        tip_on_clay = bool(in_contact)
                         if in_contact:
                             if active_tool == "wide_knife":
                                 previous_root = last_wide_root_clay
@@ -875,13 +978,11 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                                 last_wide_tip_clay = p_tip_clay.copy()
                                 session.message = "宽刃刻刀正沿刀刃线削去陶泥表面"
                             else:
-                                carve_radius = .005 if depth_enabled else .015
-                                carve_depth = .001 if depth_enabled else .002
                                 if session.carve_at(
                                         p_tip_clay,
                                         tool_dir_clay,
-                                        radius=carve_radius,
-                                        depth=carve_depth * (cube_dt * 60),
+                                        radius=session.radius_m,
+                                        depth=session.depth_m,
                                 ):
                                     scene.update_clay()
                                 last_wide_root_clay = None
@@ -889,11 +990,25 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                         else:
                             last_wide_root_clay = None
                             last_wide_tip_clay = None
-                            session._boolean_last_tip = None
+                            if active_tool == "wide_knife":
+                                session.reset_boolean_stroke()
 
                     if active_tool is not None and pinching_hand is None:
-                        release_active_tool()
-                        sync_tool_state()
+                        knife_missing_frames += 1
+                        if knife_missing_frames >= 6:
+                            end_clay_contact()
+                            release_active_tool()
+                            sync_tool_state()
+                    else:
+                        knife_missing_frames = 0
+
+                if knife_on_clay and not tip_on_clay:
+                    clay_missing_frames += 1
+                    if clay_missing_frames >= 4:
+                        end_clay_contact()
+                elif tip_on_clay:
+                    knife_on_clay = True
+                    clay_missing_frames = 0
 
             scene.update_object(
                 session.object_T,

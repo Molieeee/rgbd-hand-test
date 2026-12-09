@@ -109,7 +109,7 @@ def main():
                 phase = 1
             elif phase == 1 and snap["error"]:
                 report["input_failure_preserves_scene"] = True
-                actions.put({"type": "configure", "brush_radius_m": .03, "demo_depth_m": .01})
+                actions.put({"type": "configure", "brush_radius_m": .005, "demo_depth_m": .01})
                 actions.put({"type": "demo_shave"})
                 actions.put({"type": "tool_hover", "tool": "knife"})
                 actions.put({"type": "tool_select", "tool": "knife"})
@@ -118,7 +118,7 @@ def main():
                 phase = 2
             elif phase == 2 and not snap["running"] and snap["changed_vertices"]:
                 assert not np.array_equal(initial, snap["scene_rgb"])
-                assert snap["brush_radius_m"] == .03
+                assert snap["brush_radius_m"] == .005
                 assert snap["tool_selected"] == "knife"
                 assert snap["object"]["grabbed"]
                 report["boolean_shave_parameters_tool_cube_and_pause"] = True
