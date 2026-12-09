@@ -116,7 +116,7 @@ class Tool:
     home: np.ndarray
     center: np.ndarray
     raw_vertices: np.ndarray  # 新增：未变换前的原始顶点
-    T0: np.ndarray            # 新增：初始位姿矩阵
+    T0: np.ndarray  # 新增：初始位姿矩阵
     blade_root_local: np.ndarray
     tip_local: np.ndarray
     blade_width_m: float
@@ -126,11 +126,11 @@ class ToolRack:
     """场景内的工具，支持悬停高亮、捏合选取和动态跟随。"""
 
     def __init__(
-        self,
-        vis: o3d.visualization.Visualizer,
-        table_top: float = 0.18,
-        table_center_z: float = 0.55,
-        mat_offset_z: float = 0.08,
+            self,
+            vis: o3d.visualization.Visualizer,
+            table_top: float = 0.18,
+            table_center_z: float = 0.55,
+            mat_offset_z: float = 0.08,
     ):
         self.vis = vis
         self.top_y = -float(table_top)
@@ -143,23 +143,19 @@ class ToolRack:
         self._ring_color: dict[str, np.ndarray | None] = {}
         self.tools: dict[str, Tool] = {}
 
-    # ---- 构建 ---------------------------------------------------------
-
     def _build(self) -> None:
-        # 移除了垫子，刻刀直接放置在场景中
-        base_y = self.top_y + 0.15
+        base_y = self.top_y + 0.2
         specs = [
             # 两把刀共用抓取方式；宽刃刀位于原刻刀下方 10 cm。
-            ("knife", "刻刀", _knife_mesh(), -0.15, 0.1, 0.0,
+            ("knife", "刻刀", _knife_mesh(), -0.15, 0.1, 0.0, 0.0,
              np.array([0.001, 0.0080, 0.0]),
              np.array([0.037, 0.0080, 0.0]), NARROW_BLADE_WIDTH_M),
-            ("wide_knife", "宽刃刻刀", _wide_knife_mesh(), -0.15, 0.2, 0.0,
+            ("wide_knife", "宽刃刻刀", _wide_knife_mesh(), -0.15, 0.1, 0.0, -0.08,
              np.array([0.001, 0.0080, 0.0]),
              np.array([0.050, 0.0080, 0.0]), WIDE_BLADE_WIDTH_M),
         ]
-        for (name, label, mesh, x, z, yaw, blade_root_local,
-             tip_local, blade_width) in specs:
-            home = np.array([x, base_y, self.mat_z + z], dtype=np.float64)
+        for (name, label, mesh, x, z, yaw, y_offset, blade_root_local, tip_local, blade_width) in specs:
+            home = np.array([x, base_y + y_offset, self.mat_z + z], dtype=np.float64)
             rotation = o3d.geometry.get_rotation_matrix_from_xyz((0.0, yaw, 0.0))
 
             # 保存未变换的原始顶点
@@ -256,7 +252,7 @@ class ToolRack:
                 self._ring_added[name] = True
                 self._ring_color[name] = None
             if self._ring_color[name] is None or not np.allclose(
-                self._ring_color[name], color
+                    self._ring_color[name], color
             ):
                 ring.paint_uniform_color(color)
                 self.vis.update_geometry(ring)

@@ -21,7 +21,7 @@ def get_index_T(pts):
 
     # X轴：指向指尖方向
     x_axis = p7 - p6
-    x_axis /= np.linalg.norm(x_axis)
+    x_axis /= max(np.linalg.norm(x_axis), 1e-9)
 
     # 手掌法线
     v1 = p5 - p0
@@ -41,6 +41,7 @@ def get_index_T(pts):
     T[:3, 3] = p6  # 原点绑定在食指近端关节
     return T
 
+
 def preview_frame(image, previous=None):
     """最小化窗口可能返回空帧或纯背景，保留上一张有效画面。"""
     image = np.asarray(image)
@@ -52,6 +53,7 @@ def preview_frame(image, previous=None):
 
 class ClaySession:
     """UI 与独立窗口共享的泥坯、工具架和方块交互状态。"""
+
     def __init__(self, table_top=.18, grab_radius=.08, object_center=None):
         self.table_top = float(table_top)
         self.clay = BooleanClay(
@@ -141,8 +143,8 @@ class ClaySession:
         candidates = [
             hand for hand in hands
             if hand.get("hand_T") is not None
-            and np.asarray(hand["hand_T"]).shape == (4, 4)
-            and np.isfinite(hand["hand_T"]).all()
+               and np.asarray(hand["hand_T"]).shape == (4, 4)
+               and np.isfinite(hand["hand_T"]).all()
         ]
         primary = None
 
@@ -191,9 +193,9 @@ class ClaySession:
                 self.primary_hand_slot = None
 
         self.object_near = (
-            not self.object_grabbed
-            and self.object_pinch_distance_m is not None
-            and self.object_pinch_distance_m < self.grab_radius
+                not self.object_grabbed
+                and self.object_pinch_distance_m is not None
+                and self.object_pinch_distance_m < self.grab_radius
         )
         self.object_T = self.falling.update(
             self.object_T,
@@ -252,11 +254,11 @@ class ClaySession:
         return True
 
     def blade_touches_clay(
-        self,
-        blade_root_clay,
-        tip_clay,
-        tolerance_m=0.004,
-        samples=33,
+            self,
+            blade_root_clay,
+            tip_clay,
+            tolerance_m=0.004,
+            samples=33,
     ):
         """判定刀刃根点到刀尖的整条线段是否进入陶泥侧面接触范围。"""
         root = np.asarray(blade_root_clay, dtype=np.float64)
@@ -274,14 +276,14 @@ class ClaySession:
         return bool(np.any((radial <= self.clay.radius + tolerance) & in_height))
 
     def shave_line_at(
-        self,
-        start_blade_root_clay,
-        start_tip_clay,
-        end_blade_root_clay,
-        end_tip_clay,
-        cut_radius_m=0.0025,
-        depth_m=0.0015,
-        samples=33,
+            self,
+            start_blade_root_clay,
+            start_tip_clay,
+            end_blade_root_clay,
+            end_tip_clay,
+            cut_radius_m=0.0025,
+            depth_m=0.0015,
+            samples=33,
     ):
         """沿刀刃根点到刀尖的整条线及其运动扫掠面做布尔削除。"""
         if not self.running:
@@ -316,12 +318,12 @@ class ClaySession:
 
     @staticmethod
     def _blade_sweep_cutter(
-        start_root,
-        start_tip,
-        end_root,
-        end_tip,
-        cut_radius,
-        depth,
+            start_root,
+            start_tip,
+            end_root,
+            end_tip,
+            cut_radius,
+            depth,
     ):
         """构造包住上一帧与当前帧整条刀刃线的薄切削体。"""
         import trimesh
@@ -628,6 +630,7 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
             def callback(vis):
                 apply(action)
                 return False
+
             return callback
 
         for letter, action in (("R", {"type": "reset"}),
@@ -709,12 +712,12 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                             state = fsms[slot].update(points)
                             label = labels[i] or "right"
                             observations[slot] = ({"slot": slot, "points_3d_m": points,
-                                          "handedness": label,
-                                          "pinching": state.pinching, "open_palm": state.open_palm,
-                                          "fist": state.fist,
-                                          "pinch_ratio": state.pinch_ratio,
-                                          "pinch_point": state.pinch_point,
-                                          "hand_T": state.hand_T})
+                                                   "handedness": label,
+                                                   "pinching": state.pinching, "open_palm": state.open_palm,
+                                                   "fist": state.fist,
+                                                   "pinch_ratio": state.pinch_ratio,
+                                                   "pinch_point": state.pinch_point,
+                                                   "hand_T": state.hand_T})
                             landmarks_by_slot[slot] = landmarks
                         hands = [hand for hand in observations if hand is not None]
                         for slot, observation in enumerate(observations):
@@ -776,7 +779,7 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
 
                 left_hand = next((h for h in hands if h.get("handedness") == "left"), None)
                 if left_hand and left_hand.get("fist", False):
-                    angle = 1.5 * cube_dt  # 1.5 弧度/秒，如果觉得慢可以改大
+                    angle = -1.5 * cube_dt  # 1.5 弧度/秒，如果觉得慢可以改大
                     session.action({"type": "turn", "angle": angle}, scene.first_person)
                     scene.update_clay()  # 立即刷新泥坯
                     if "左手握拳：泥坯旋转中" not in session.message:
@@ -812,17 +815,17 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                             active_tool = grabbed_tool
                             grabbing_hand_slot = pinching_hand["slot"]
                             T_index = get_index_T(pinching_hand["points_3d_m"])
-                            T_index_tool = np.linalg.inv(T_index) @ camera_pose(active_tool)
+                            T_tool_cam_init = camera_pose(active_tool)
+                            T_index_tool = np.linalg.inv(T_index[:3, :3]) @ (T_tool_cam_init[:3, 3] - T_index[:3, 3])
                             scene.select_tool(active_tool)
                             sync_tool_state()
-                            session.message = (
-                                f"已拿起{TOOL_LABELS[active_tool]}，"
-                                "沿泥坯移动即可雕刻"
-                            )
+                            session.message = (f"已拿起{TOOL_LABELS[active_tool]}，沿泥坯移动即可雕刻")
 
                     if pinching_hand and active_tool is not None:
                         T_index = get_index_T(pinching_hand["points_3d_m"])
-                        T_tool_cam = T_index @ T_index_tool
+                        T_tool_cam = np.eye(4)
+                        T_tool_cam[:3, :3] = T_index[:3, :3]
+                        T_tool_cam[:3, 3] = T_index[:3, :3] @ T_index_tool + T_index[:3, 3]
                         T_scene = np.eye(4)
                         T_scene[:3, :3] = M3 @ T_tool_cam[:3, :3] @ M3
                         T_scene[:3, 3] = M3 @ T_tool_cam[:3, 3]
@@ -830,7 +833,7 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
 
                         tool = scene.tool_rack.tools[active_tool]
                         p_root_scene = (
-                            T_scene[:3, :3] @ tool.blade_root_local + T_scene[:3, 3]
+                                T_scene[:3, :3] @ tool.blade_root_local + T_scene[:3, 3]
                         )
                         p_tip_scene = T_scene[:3, :3] @ tool.tip_local + T_scene[:3, 3]
                         tool_dir_scene = T_scene[:3, :3] @ np.array([1.0, 0.0, 0.0])
@@ -860,12 +863,12 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                                     previous_tip = p_tip_clay
                                 shave_depth = .0012 if depth_enabled else .0018
                                 if session.shave_line_at(
-                                    previous_root,
-                                    previous_tip,
-                                    p_root_clay,
-                                    p_tip_clay,
-                                    cut_radius_m=.0025 if depth_enabled else .0035,
-                                    depth_m=shave_depth * (cube_dt * 60),
+                                        previous_root,
+                                        previous_tip,
+                                        p_root_clay,
+                                        p_tip_clay,
+                                        cut_radius_m=.0025 if depth_enabled else .0035,
+                                        depth_m=shave_depth * (cube_dt * 60),
                                 ):
                                     scene.update_clay()
                                 last_wide_root_clay = p_root_clay.copy()
@@ -875,10 +878,10 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                                 carve_radius = .005 if depth_enabled else .015
                                 carve_depth = .001 if depth_enabled else .002
                                 if session.carve_at(
-                                    p_tip_clay,
-                                    tool_dir_clay,
-                                    radius=carve_radius,
-                                    depth=carve_depth * (cube_dt * 60),
+                                        p_tip_clay,
+                                        tool_dir_clay,
+                                        radius=carve_radius,
+                                        depth=carve_depth * (cube_dt * 60),
                                 ):
                                     scene.update_clay()
                                 last_wide_root_clay = None

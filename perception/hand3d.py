@@ -1,12 +1,4 @@
 """把 2D 手部关键点变成相机坐标系下的 3D 坐标（单位：米）。
-
-两种实现，接口完全一致：
-
-- WebcamHand3D : 没有深度时使用。用 MediaPipe 的 world landmarks（公制、
-                 相机坐标轴对齐、原点在手部中心），再把手腕平移到固定锚点。
-- DepthHand3D  : 有深度时使用。对每个关键点取邻域有效深度中值，用内参反投影；
-                 深度缺失的关节用 world landmarks 做平移对齐后补全。
-
 坐标约定（相机系）：+X 右，+Y 下，+Z 朝前（OpenCV / Orbbec 约定）。
 """
 from __future__ import annotations
@@ -47,7 +39,7 @@ class WebcamHand3D(Hand3DProvider):
 
     world landmarks 只提供手的形状和姿态（它们以手为中心，平移量已被去掉），
     平移用 2D 图像坐标估计：假设手在固定深度 anchor_z 处，按近似 FOV 反投影。
-    这样手会跟着人在画面里的位置移动，而不是永远钉在画面中心。
+    手会跟着人在画面里的位置移动。
     """
 
     def __init__(self, anchor_z: float = 0.5, hfov_deg: float = 60.0, aspect: float = 16.0 / 9.0):
