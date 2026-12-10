@@ -229,6 +229,23 @@ class ClaySession:
         )
         return float(distance)
 
+    def contact_distance(self, point_local) -> float:
+        """当前笔画内用起点表面测距离，避免表面被削低后误判为抬笔。"""
+        if self._boolean_base_scene is not None:
+            closest = self._boolean_base_scene.compute_closest_points(
+                o3d.core.Tensor(
+                    [np.asarray(point_local, dtype=np.float32)],
+                    dtype=o3d.core.Dtype.Float32,
+                )
+            )["points"].numpy()
+            return float(
+                np.linalg.norm(
+                    np.asarray(closest[0], dtype=np.float64)
+                    - np.asarray(point_local, dtype=np.float64)
+                )
+            )
+        return self.distance_to_clay(point_local)
+
     def _boolean_carve(self, tip_clay, knife_dir_clay, radius, depth):
         """用布尔差刀具沿刀尖轨迹切削；一笔只挖一层。"""
         import trimesh
@@ -271,7 +288,7 @@ class ClaySession:
             )
         )["points"].numpy()
         target = np.asarray(closest[0], dtype=np.float64)
-        if float(np.linalg.norm(target - tip)) > 0.015:
+        if float(np.linalg.norm(target - tip)) > 0.035:
             return False
         last = self._boolean_last_tip
         if last is None:
@@ -654,16 +671,14 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
             return T_tool_cam
 
         def end_clay_contact():
-            """离开泥坯：结束当前笔画、平滑并重置起点快照。"""
+            """离开泥坯：结束当前笔画并重置起点快照。"""
             nonlocal knife_on_clay, clay_missing_frames
             if not knife_on_clay:
                 return
             knife_on_clay = False
             clay_missing_frames = 0
-            if session.clay.smooth_surface(iterations=3):
-                scene.update_clay()
             session.reset_boolean_stroke()
-            session.message = "已离开泥坯，这一笔已平滑"
+            session.message = "已离开泥坯，结束这一笔"
 
         def release_active_tool(message=None):
             nonlocal active_tool, T_index_tool, grabbing_hand_slot
@@ -950,9 +965,13 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                                 p_tip_clay,
                             )
                         else:
-                            # 刀尖到当前表面的真实距离，能识别真正的抬笔。
+                            # 接触判定：笔画内以起点表面为基准，表面被削低
+                            # 不会把刀尖误判成“已经抬笔”。起笔允许 25 mm，
+                            # 已经接触后放宽到 35 mm，便于连续刻多笔。
+                            contact_limit = 0.035 if knife_on_clay else 0.025
                             in_contact = (
-                                session.distance_to_clay(p_tip_clay) <= 0.008
+                                session.contact_distance(p_tip_clay)
+                                <= contact_limit
                             )
                         tip_on_clay = bool(in_contact)
                         if in_contact:

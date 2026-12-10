@@ -209,38 +209,6 @@ class BooleanClay:
         self.topology_version += 1
         return True
 
-    def smooth_surface(self, iterations: int = 2, lamb: float = 0.4,
-                       nu: float = 0.5) -> bool:
-        """对当前实体做一次轻量 Taubin 平滑，抹掉手控刀具留下的台阶。"""
-        if iterations <= 0:
-            return False
-        try:
-            import trimesh
-            from trimesh.smoothing import filter_taubin
-
-            mesh = trimesh.Trimesh(
-                vertices=self._vertices,
-                faces=self._triangles,
-                process=False,
-            )
-            mesh.merge_vertices()
-            filter_taubin(
-                mesh,
-                lamb=float(lamb),
-                nu=float(nu),
-                iterations=int(iterations),
-            )
-            self._manifold = self._build_manifold(mesh.vertices, mesh.faces)
-            self._vertices = np.asarray(mesh.vertices, dtype=np.float64)
-            self._triangles = np.asarray(mesh.faces, dtype=np.int32)
-            self.version += 1
-            self.shape_version += 1
-            self.topology_version += 1
-            return True
-        except Exception as exc:
-            print(f"surface smoothing skipped: {exc}")
-            return False
-
     def subtract(self, cutter, *, keep_largest: bool = True) -> bool:
         """从当前泥坯中挖掉 ``cutter``（用于单次操作）。"""
         cutter_manifold = self.cutter_manifold(cutter)
