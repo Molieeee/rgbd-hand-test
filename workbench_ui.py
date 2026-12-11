@@ -36,14 +36,23 @@ from tkinter import font as tkfont
 from collections.abc import Mapping
 
 
-BG = "#202523"
-PANEL = "#292E2A"
-CARD = "#343A34"
-LINE = "#424940"
-TEXT = "#ECEAE2"
-MUTED = "#A7AEA0"
-ACCENT = "#91B5A2"
-YELLOW = "#D7BE90"
+BG = "#E2E7E1"
+WORKSPACE_BG = "#CAD2C8"
+PANEL = "#E9EDE8"
+CARD = "#F2F4EF"
+SURFACE = "#E2E8DF"
+BAR = "#D6DED2"
+HEADER = "#293F35"
+HEADER_TEXT = "#ECF1EB"
+HEADER_MUTED = "#CCD7C9"
+HEADER_ACCENT = "#C2D2B9"
+LINE = "#C1CBBC"
+BUTTON = "#D1DBCA"
+BUTTON_EDGE = "#94A58B"
+TEXT = "#2F3B31"
+MUTED = "#596653"
+ACCENT = "#465E4D"
+YELLOW = "#8A6431"
 SOURCE_NAMES = {"demo": "无相机演示", "webcam": "普通摄像头", "orbbec": "深度相机", "replay": "录制回放"}
 TOOL_LABELS = {"knife": "刻刀", "wide_knife": "宽刃刻刀"}
 FONT = "Microsoft YaHei UI"
@@ -119,7 +128,7 @@ class HandWorkbench(tk.Tk):
         self.font_family = next((name for name in (FONT, "Microsoft YaHei", "Segoe UI")
                                  if name in available), "TkDefaultFont")
         self.title("泥塑工作台 · 陶艺工作室" if clay_mode else "Handspace · 手势交互工作台")
-        self.configure(bg=BG)
+        self.configure(bg=WORKSPACE_BG if clay_mode else BG)
         width = min(self.px(1440), self.winfo_screenwidth() - self.px(80))
         height = min(self.px(900), self.winfo_screenheight() - self.px(100))
         self.geometry(f"{width}x{height}+{self.px(30)}+{self.px(30)}")
@@ -229,70 +238,90 @@ class HandWorkbench(tk.Tk):
                         widget.itemconfigure(item, width=self.px(float(widget.itemcget(item, "width"))))
             self._scale_layout(widget)
 
-    def label(self, parent, text="", size=10, color=TEXT, bg=PANEL, **kw):
+    def label(self, parent, text="", size=10, color=TEXT, bg=None, **kw):
+        bg = parent.cget("bg") if bg is None else bg
+        if bg == HEADER:
+            color = HEADER_MUTED if color in (MUTED, YELLOW) else HEADER_TEXT
+        elif bg == BAR:
+            color = TEXT
         return tk.Label(parent, text=text, font=self.font(size), fg=color, bg=bg, **kw)
 
-    def button(self, parent, text, command, primary=False, compact=False):
+    def button(self, parent, text, command, primary=False, compact=False, toolbar=False):
+        background = ACCENT if primary else BUTTON
+        foreground = "#FFFFFF" if primary else TEXT
+        hover = "#384D3E" if primary else "#BFCEB6"
+        border = ACCENT if primary else BUTTON_EDGE
+        dark = parent.cget("bg") == HEADER
+        if dark:
+            background = HEADER_ACCENT if primary else "#3D5849"
+            foreground = HEADER if primary else HEADER_TEXT
+            hover = "#CBD9BE" if primary else "#4B6957"
+            border = HEADER_ACCENT if primary else "#789079"
         return tk.Button(parent, text=text, command=command,
                          font=self.font(10, "bold" if primary else "normal"),
-                         bg=ACCENT if primary else CARD, fg=BG if primary else TEXT,
-                         activebackground="#ADCAB6" if primary else LINE,
-                         activeforeground=BG if primary else TEXT,
-                         disabledforeground="#788374", relief="flat", bd=0, cursor="hand2", takefocus=True,
-                         padx=12 if compact else 18, pady=8, highlightthickness=0)
+                         bg=background, fg=foreground,
+                         activebackground=hover, activeforeground=foreground,
+                         disabledforeground="#65765F" if dark else "#848D80",
+                         relief="flat", bd=0, cursor="hand2", takefocus=True,
+                         padx=12 if compact else 18, pady=4 if toolbar else 7, highlightthickness=1,
+                         highlightbackground=border, highlightcolor=HEADER_ACCENT if dark else ACCENT)
 
     def _build(self):
-        top = tk.Frame(self, bg=PANEL, height=78)
+        top = tk.Frame(self, bg=HEADER, height=58 if self.clay_mode else 78)
         top.pack(fill="x")
         top.pack_propagate(False)
-        mark = tk.Canvas(top, width=42, height=42, bg=PANEL, highlightthickness=0)
+        mark = tk.Canvas(top, width=42, height=42, bg=HEADER, highlightthickness=0)
         mark.pack(side="left", padx=(24, 12))
         if self.clay_mode:
-            mark.create_oval(7, 7, 35, 19, outline=ACCENT, width=2)
-            mark.create_arc(7, 21, 35, 33, start=180, extent=180, style="arc", outline=ACCENT, width=2)
-            mark.create_line(7, 13, 7, 27, fill=ACCENT, width=2)
-            mark.create_line(35, 13, 35, 27, fill=ACCENT, width=2)
-            mark.create_line(3, 37, 39, 37, fill=MUTED, width=2)
+            mark.create_oval(7, 7, 35, 19, outline=HEADER_ACCENT, width=2)
+            mark.create_arc(7, 21, 35, 33, start=180, extent=180, style="arc", outline=HEADER_ACCENT, width=2)
+            mark.create_line(7, 13, 7, 27, fill=HEADER_ACCENT, width=2)
+            mark.create_line(35, 13, 35, 27, fill=HEADER_ACCENT, width=2)
+            mark.create_line(3, 37, 39, 37, fill=HEADER_MUTED, width=2)
         else:
             for x, y, h in [(10, 15, 17), (18, 8, 24), (26, 12, 20)]:
-                mark.create_line(x, y, x, y + h, fill=ACCENT, width=4, capstyle="round")
-            mark.create_line(10, 32, 28, 32, 34, 23, fill=ACCENT, width=4, capstyle="round")
-        branding = tk.Frame(top, bg=PANEL)
+                mark.create_line(x, y, x, y + h, fill=HEADER_ACCENT, width=4, capstyle="round")
+            mark.create_line(10, 32, 28, 32, 34, 23, fill=HEADER_ACCENT, width=4, capstyle="round")
+        branding = tk.Frame(top, bg=HEADER)
         branding.pack(side="left")
-        self.label(branding, "泥塑工作台" if self.clay_mode else "HANDSPACE", 16).pack(anchor="w")
-        self.label(branding, "陶艺工作室 · 塑造每一处细节" if self.clay_mode else "手势交互工作台", 9, MUTED).pack(anchor="w")
-        self.button(top, "使用提示" if self.clay_mode else "设置", self.open_settings, compact=True).pack(side="right", padx=(8, 24))
+        self.label(branding, "泥塑工作室" if self.clay_mode else "HANDSPACE", 15).pack(anchor="w")
+        if not self.clay_mode:
+            self.label(branding, "手势交互工作台", 8, MUTED).pack(anchor="w")
+        self.button(top, "帮助" if self.clay_mode else "设置", self.open_settings, compact=True).pack(side="right", padx=(8, 24))
         self.run_button = self.button(top, "暂停演示" if self.demo else "开始", self.toggle_run, True)
         self.run_button.pack(side="right", padx=(12, 0))
         self.source_badge = self.label(top, "●  演示模式" if self.demo else "○  等待外部输入", 10, YELLOW)
         self.source_badge.pack(side="right", padx=14)
         tk.Frame(self, height=1, bg=LINE).pack(fill="x")
 
-        self.body = tk.Frame(self, bg=BG)
+        self.body = tk.Frame(self, bg=WORKSPACE_BG if self.clay_mode else BG)
         self.body.pack(fill="both", expand=True, padx=22, pady=(16, 14))
-        self.side = tk.Frame(self.body, bg=PANEL, width=286 if self.clay_mode else 300)
+        self.side = tk.Frame(self.body, bg=PANEL, width=286 if self.clay_mode else 300,
+                             highlightbackground=LINE, highlightthickness=1)
         self.side.pack(side="right", fill="y", padx=(16, 0))
         self.side.pack_propagate(False)
-        self.center = tk.Frame(self.body, bg=BG)
+        self.center = tk.Frame(self.body, bg=WORKSPACE_BG if self.clay_mode else BG)
         self.center.pack(side="left", fill="both", expand=True)
         heading = tk.Frame(self.center, bg=BG)
-        heading.pack(fill="x", pady=(0, 14))
+        if not self.clay_mode:
+            heading.pack(fill="x", pady=(0, 10))
         titles = tk.Frame(heading, bg=BG)
         titles.pack(side="left")
-        self.label(titles, "塑造你的作品" if self.clay_mode else "交互空间", 21, bg=BG).pack(anchor="w")
+        self.label(titles, "未命名作品  /  01" if self.clay_mode else "交互空间", 17, bg=BG).pack(anchor="w")
         self.subtitle = self.label(titles, "观察模式 · 无相机演示" if self.clay_mode else "用双手，探索屏幕里的空间。", 10, MUTED, BG)
         self.subtitle.pack(anchor="w", pady=(4, 0))
-        self.panel_button = self.button(heading, "收起面板  ›", self.toggle_panel, compact=True)
-        self.panel_button.pack(side="right", anchor="s")
 
         frame = tk.Frame(self.center, bg=LINE, padx=1, pady=1)
         frame.pack(fill="both", expand=True)
-        tools = tk.Frame(frame, bg=PANEL, height=44)
+        tools = tk.Frame(frame, bg=SURFACE, height=44)
         tools.pack(fill="x")
-        self.label(tools, "  当前作品 / 灰陶泥坯" if self.clay_mode else "  ◇  方块交互", 10).pack(side="left", padx=10, pady=12)
+        self.label(tools, "作品 01  ·  陶艺工作台" if self.clay_mode else "  ◇  方块交互", 10).pack(side="left", padx=16, pady=10)
+        self.panel_button = self.button(tools if self.clay_mode else heading,
+                                         "收起面板  ›", self.toggle_panel, compact=True)
+        self.panel_button.pack(side="right", padx=8, pady=4)
         self.view_label = self.label(tools, "空间预览  /  演示" if self.demo else "空间预览  /  外部输入", 9, MUTED)
         self.view_label.pack(side="right", padx=16)
-        self.scene = tk.Canvas(frame, width=394, height=276, bg=BG, highlightthickness=0, cursor="hand2")
+        self.scene = tk.Canvas(frame, width=394, height=276, bg="#DADDDC" if self.clay_mode else BG, highlightthickness=0, cursor="hand2")
         self.scene.pack(fill="both", expand=True)
         self.scene.bind("<ButtonPress-1>", self._press)
         self.scene.bind("<B1-Motion>", self._move)
@@ -300,22 +329,22 @@ class HandWorkbench(tk.Tk):
         self.scene.bind("<Motion>", self._motion)
         self.scene.bind("<MouseWheel>", self._wheel)
         self.scene.bind("<Configure>", lambda event: self.draw_scene())
-        footer = tk.Frame(frame, bg=PANEL)
+        footer = tk.Frame(frame, bg=BAR)
         footer.pack(fill="x")
         if self.clay_mode:
-            self.button(footer, "复位场景", self.reset_scene, compact=True).pack(side="left", padx=(12, 4), pady=10)
-            self.button(footer, "恢复视角", lambda: self._action("view"), compact=True).pack(side="left", padx=4)
-            self.button(footer, "右转  ›", lambda: self._action("turn", angle=.15), compact=True).pack(side="right", padx=(4, 12))
-            self.button(footer, "‹  左转", lambda: self._action("turn", angle=-.15), compact=True).pack(side="right", padx=4)
-            guide = tk.Frame(frame, bg=BG)
-            guide.pack(fill="x")
-            self.label(guide, "拖动旋转观察 · 滚轮缩放     /     捏合拿起刻刀，靠近泥坯直接切削", 9, MUTED, BG).pack(anchor="w", padx=14, pady=8)
+            self.button(footer, "复位", self.reset_scene, compact=True, toolbar=True).pack(side="left", padx=(10, 3), pady=7)
+            self.button(footer, "视角复位", lambda: self._action("view"), compact=True, toolbar=True).pack(side="left", padx=3)
+            rotation = tk.Frame(footer, bg=BAR)
+            rotation.pack(side="right", padx=12)
+            self.label(rotation, "旋转作品", 9, MUTED).pack(side="left", padx=(0, 8))
+            self.button(rotation, "‹", lambda: self._action("turn", angle=-.15), compact=True, toolbar=True).pack(side="left", padx=2)
+            self.button(rotation, "›", lambda: self._action("turn", angle=.15), compact=True, toolbar=True).pack(side="left", padx=2)
         else:
             self.label(footer, "  拖动物体 · 滚轮旋转", 9, MUTED).pack(side="left", padx=10, pady=10)
             self.button(footer, "重置场景  R", self.reset_scene, compact=True).pack(side="right", padx=8, pady=5)
         self._build_sidebar()
 
-        bottom = tk.Frame(self, bg=PANEL, height=34)
+        bottom = tk.Frame(self, bg=BAR, height=34)
         bottom.pack(fill="x", side="bottom")
         self.status = self.label(bottom, "", 9, MUTED)
         self.status.pack(side="left", padx=22, pady=8)
@@ -376,18 +405,21 @@ class HandWorkbench(tk.Tk):
         tk.Frame(self.side_content, height=1, bg=LINE).pack(fill="x", padx=18, pady=pady)
 
     def _build_studio_sidebar(self, panel):
-        self.label(panel, "刻刀与抓取", 12).pack(anchor="w", padx=18, pady=(18, 4))
-        self.label(panel, "布尔刻刀切削半径", 9, MUTED).pack(anchor="w", padx=18, pady=(0, 10))
+        self.label(panel, "01   刻刀与抓取", 11).pack(anchor="w", padx=18, pady=(18, 10))
+        tool = tk.Frame(panel, bg=CARD, padx=12, pady=10)
+        tool.pack(fill="x", padx=18, pady=(0, 10))
+        self.label(tool, "●   双刻刀切削", 11, ACCENT).pack(anchor="w")
+        self.label(tool, "捏合拿取工具，贴近泥坯切削", 9, MUTED).pack(anchor="w", pady=(4, 0))
         self.label(panel, "刻刀半径 / 厘米", 10).pack(anchor="w", padx=18, pady=(4, 0))
         tk.Scale(panel, from_=.2, to=1.0, resolution=.05, orient="horizontal",
                  variable=self.brush_radius, command=lambda _value: self.configure_request(),
-                 bg=PANEL, fg=TEXT, troughcolor=BG, activebackground=ACCENT, sliderrelief="flat",
-                 highlightthickness=0, bd=0, font=self.font(9)).pack(fill="x", padx=18, pady=(0, 8))
+                 bg=PANEL, fg=TEXT, troughcolor="#C1CCBA", activebackground=BUTTON, sliderrelief="flat",
+                 highlightthickness=0, bd=0, width=8, sliderlength=24, font=self.font(9)).pack(fill="x", padx=18, pady=(0, 8))
         self.label(panel, "方块抓取半径 / 厘米", 10).pack(anchor="w", padx=18, pady=(4, 0))
         tk.Scale(panel, from_=3, to=15, resolution=.5, orient="horizontal", variable=self.radius,
-                 bg=PANEL, fg=TEXT, troughcolor=BG, activebackground=ACCENT, sliderrelief="flat",
-                 highlightthickness=0, bd=0, font=self.font(9)).pack(fill="x", padx=18, pady=(0, 8))
-        self.button(panel, "应用参数", self.configure_request, compact=True).pack(fill="x", padx=18, pady=(0, 5))
+                 bg=PANEL, fg=TEXT, troughcolor="#C1CCBA", activebackground=BUTTON, sliderrelief="flat",
+                 highlightthickness=0, bd=0, width=8, sliderlength=24, font=self.font(9)).pack(fill="x", padx=18, pady=(0, 8))
+        self.button(panel, "应用参数", self.configure_request, primary=True, compact=True).pack(fill="x", padx=18, pady=(0, 5))
         self.applied_label = self.label(panel, "当前：刻刀半径 0.50 厘米 · 抓取 8.0 厘米", 9, MUTED)
         self.applied_label.pack(anchor="w", padx=18, pady=(3, 14))
         self._rule()
@@ -409,7 +441,7 @@ class HandWorkbench(tk.Tk):
             self.button(
                 interaction,
                 text,
-                lambda values=action: self._action(**values),
+                lambda values=action: self._action(values["type"], **{k: v for k, v in values.items() if k != "type"}),
                 compact=True,
             ).grid(
                 row=index // 2,
@@ -421,7 +453,7 @@ class HandWorkbench(tk.Tk):
         self._rule()
         row = tk.Frame(panel, bg=PANEL)
         row.pack(fill="x", padx=18, pady=(14, 8))
-        self.label(row, "输入与状态", 11).pack(side="left")
+        self.label(row, "02   输入与状态", 11).pack(side="left")
         self.live_label = self.label(row, "○  连接中", 9, MUTED)
         self.live_label.pack(side="right")
 
@@ -431,8 +463,9 @@ class HandWorkbench(tk.Tk):
             self._action("source", source=source)
 
         menu = tk.OptionMenu(panel, self.input_label, *SOURCE_NAMES.values(), command=select_source)
-        menu.configure(bg=CARD, fg=TEXT, activebackground=LINE, activeforeground=TEXT,
-                       highlightthickness=0, bd=0, font=self.font(10), anchor="w", padx=10, pady=6)
+        menu.configure(bg=BUTTON, fg=TEXT, activebackground="#BFCEB6", activeforeground=TEXT,
+                       highlightthickness=1, highlightbackground=BUTTON_EDGE, highlightcolor=ACCENT,
+                       bd=0, font=self.font(10), anchor="w", padx=10, pady=6)
         menu["menu"].configure(bg=CARD, fg=TEXT, activebackground=ACCENT, activeforeground=BG, font=self.font(10))
         menu.pack(fill="x", padx=18, pady=(0, 8))
         self.object_label = self._stat("泥坯形状", "初始圆柱")
@@ -675,7 +708,7 @@ class HandWorkbench(tk.Tk):
         stale = self._stale()
         grabbed = field(obj, "grabbed", False)
         near = field(obj, "near", False)
-        self.source_badge.configure(text="●  演示模式" if self.demo else "●  外部输入", fg=YELLOW if self.demo else ACCENT)
+        self.source_badge.configure(text="●  演示模式" if self.demo else "●  外部输入", fg=HEADER_MUTED)
         self.view_label.configure(text="空间预览  /  " + ("演示" if self.demo else "外部输入"))
         live = "模拟数据" if self.demo else ("数据中断" if stale else ("等待输入" if snap is None else "数据已接入"))
         self.live_label.configure(text="●  " + live, fg=YELLOW if stale or snap is None else ACCENT)
@@ -735,9 +768,9 @@ class HandWorkbench(tk.Tk):
         self.input_label.set(source_name)
         hands = field(snap, "hands", ()) if not self._stale() else ()
         self.source_badge.configure(text=f"●  {source_name}",
-                                    fg=YELLOW if source == "demo" else ACCENT)
+                                    fg=HEADER_MUTED)
         self.subtitle.configure(text=f"{'观察已暂停' if not self.running else '观察模式'} · {source_name}")
-        self.view_label.configure(text="画面暂未更新 · 恢复三维窗口或视角" if field(snap, "view_suspended", False) else "转盘上的灰陶泥坯")
+        self.view_label.configure(text="画面暂未更新 · 恢复三维窗口或视角" if field(snap, "view_suspended", False) else "拖动环视 · 滚轮缩放")
         self.live_label.configure(text="●  输入异常" if error else "●  已就绪" if field(snap, "scene_rgb") is not None else "○  连接中",
                                   fg=YELLOW if error else ACCENT)
         self.hand_label.configure(

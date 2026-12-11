@@ -776,11 +776,12 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
             if selected_source == "demo":
                 # 明确标注的静态显示夹具，不经过手势雕刻/拾取链路。
                 from render.hand_asset import demo_hand_points
-                points = demo_hand_points(session.demo_pinching)
-                hands = [{"slot": 0, "points_3d_m": points, "synthetic": True,
-                          "handedness": "right",
+                hands = [{"slot": slot,
+                          "points_3d_m": demo_hand_points(session.demo_pinching, label),
+                          "synthetic": True, "handedness": label,
                           "pinching": session.demo_pinching, "open_palm": not session.demo_pinching,
-                          "fist": False, "pinch_ratio": .25 if session.demo_pinching else .95}]
+                          "fist": False, "pinch_ratio": .25 if session.demo_pinching else .95}
+                         for slot, label in enumerate(("right", "left"))]
             if session.running and source is not None and now >= next_read:
                 try:
                     frame = source.read()
@@ -907,13 +908,13 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                     if active_tool is None:
                         pinching_hand = next(
                             (h for h in hands
-                             if h.get("pinching") and h.get("handedness") == "right"),
+                             if not h.get("synthetic") and h.get("pinching") and h.get("handedness") == "right"),
                             None,
                         )
                     else:
                         pinching_hand = next(
                             (h for h in hands
-                             if h.get("pinching")
+                             if not h.get("synthetic") and h.get("pinching")
                              and h.get("handedness") == "right"
                              and h.get("slot") == grabbing_hand_slot),
                             None,

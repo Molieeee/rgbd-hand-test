@@ -18,7 +18,8 @@ import open3d as o3d
 
 from perception.hand3d import HAND_CONNECTIONS, INDEX_TIP, THUMB_TIP
 from .clay_mesh import ClayMesh
-from .studio import add_studio, configure_studio_lighting
+from .studio import (add_studio, configure_studio_lighting,
+                     STUDIO_TABLE_SIZE, STUDIO_TABLE_BACK_OFFSET)
 from .hand_mesh import SolidHandVisual
 from .tool_rack import ToolRack
 
@@ -208,8 +209,8 @@ class Scene:
         sx, sz = self.table_size
         center_z = self.table_center_z
         if self.clay is not None:
-            sx, sz = .78, .56
-            center_z = -self.clay.pose_scene[2, 3]
+            sx, sz = STUDIO_TABLE_SIZE
+            center_z = -self.clay.pose_scene[2, 3] - STUDIO_TABLE_BACK_OFFSET
         thickness = 0.02
         top_scene_y = -self.table_top
         center = np.array([0.0, top_scene_y - thickness / 2.0, -self.table_center_z])
@@ -298,11 +299,11 @@ class Scene:
         if self.clay is not None:
             # 将泥坯和转盘作为主角；只调整观察相机，不改变手部坐标。
             target = self.clay.pose_scene[:3, 3].copy()
-            target[1] -= .025
+            target[1] -= .135
             if self.first_person:
-                eye = target + np.array([.045, self.eye_height * .72, -self.eye_distance * 1.02])
+                eye = target + np.array([.025, self.eye_height * 1.30, -self.eye_distance * 1.90])
             else:
-                eye = target + np.array([-.045, .11, .45])
+                eye = target + np.array([-.025, .23, .60])
         up = np.array([0.0, 1.0, 0.0])
         front = target - eye
         front /= np.linalg.norm(front)
