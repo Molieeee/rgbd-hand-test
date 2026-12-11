@@ -32,7 +32,11 @@ class ToolRackTests(unittest.TestCase):
         self.assertIn(id(rack.tools["wide_knife"].mesh), vis.added)
         self.assertAlmostEqual(
             rack.tools["wide_knife"].home[2],
-            rack.tools["knife"].home[2] + .10,
+            rack.tools["knife"].home[2],
+        )
+        self.assertAlmostEqual(
+            rack.tools["wide_knife"].home[1],
+            rack.tools["knife"].home[1] - .08,
         )
         self.assertGreater(
             rack.tools["wide_knife"].blade_width_m,

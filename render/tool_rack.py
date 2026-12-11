@@ -146,7 +146,7 @@ class ToolRack:
     def _build(self) -> None:
         base_y = self.top_y + 0.2
         specs = [
-            # 两把刀共用抓取方式；宽刃刀位于原刻刀下方 10 cm。
+            # 两把刀共用抓取方式且前后位置相同；宽刃刀在竖直方向低 8 cm。
             ("knife", "刻刀", _knife_mesh(), -0.15, 0.1, 0.0, 0.0,
              np.array([0.001, 0.0080, 0.0]),
              np.array([0.037, 0.0080, 0.0]), NARROW_BLADE_WIDTH_M),
