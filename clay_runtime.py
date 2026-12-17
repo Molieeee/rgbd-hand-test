@@ -12,6 +12,9 @@ from render import BooleanClay, Scene
 from render.scene import to_scene
 from render.studio import clay_studio_pose
 
+DEFAULT_BRUSH_RADIUS_M = .005
+# 默认滚筒长与宽刃刀从刃根到刀尖的距离相同。
+DEFAULT_ROLLER_LENGTH_M = .049
 OBJECT_SIZE = .05
 OBJECT_CENTER = (.24, .155, .42)
 TOOL_LABELS = {"knife": "刻刀", "wide_knife": "宽刃刻刀"}
@@ -66,7 +69,7 @@ class ClaySession:
         self.clay.set_pose(pose)
         self.initial_pose = pose.copy()
         self.running = True
-        self.radius_m = .005
+        self.radius_m = DEFAULT_BRUSH_RADIUS_M
         self.depth_m = .002
         self.skeleton = True
         self.hand_style = "solid"
@@ -351,119 +354,81 @@ class ClaySession:
             return False
         return self._boolean_carve(tip_clay, knife_dir_clay, radius, depth)
 
-    def blade_touches_clay(
-            self,
-            blade_root_clay,
-            tip_clay,
-            tolerance_m=0.004,
-            samples=33,
-    ):
-        """判定刀刃根点到刀尖的整条线段是否进入陶泥侧面接触范围。"""
-        root = np.asarray(blade_root_clay, dtype=np.float64)
-        tip = np.asarray(tip_clay, dtype=np.float64)
-        tolerance = float(tolerance_m)
-        if (root.shape != (3,) or tip.shape != (3,)
-                or not np.isfinite(root).all() or not np.isfinite(tip).all()
-                or not np.isfinite(tolerance) or tolerance < 0.0
-                or not isinstance(samples, (int, np.integer)) or samples < 2):
-            return False
-        amount = np.linspace(0.0, 1.0, int(samples))[:, None]
-        blade_line = root + amount * (tip - root)
-        radial = np.linalg.norm(blade_line[:, [0, 2]], axis=1)
-        in_height = np.abs(blade_line[:, 1]) < self.clay.height / 2
-        return bool(np.any((radial <= self.clay.radius + tolerance) & in_height))
+    @property
+    def roller_length_m(self):
+        return DEFAULT_ROLLER_LENGTH_M * (self.radius_m / DEFAULT_BRUSH_RADIUS_M)
 
-    def shave_line_at(
-            self,
-            start_blade_root_clay,
-            start_tip_clay,
-            end_blade_root_clay,
-            end_tip_clay,
-            cut_radius_m=0.0025,
-            depth_m=0.0015,
-            samples=33,
-    ):
-        """沿刀刃根点到刀尖的整条线及其运动扫掠面做布尔削除。"""
+    def _blade_sweep_cutter(self, start_root, start_tip, end_root, end_tip):
+        """滚筒居中于刃口，轴线沿刀刃在水平面上的投影，两端为平面。"""
+        from manifold3d import Manifold, OpType
+
+        endpoints = (start_root, start_tip, end_root, end_tip)
+        if any(np.shape(point) != (3,) for point in endpoints):
+            return None
+        points = np.asarray(endpoints, dtype=np.float64)
+        if not np.isfinite(points).all():
+            return None
+        blades = points.reshape(2, 2, 3)
+        centers = blades.mean(axis=1)
+        directions = blades[:, 1] - blades[:, 0]
+        if np.any(np.linalg.norm(directions, axis=1) < 1e-9):
+            return None
+        # 刀刃竖直时水平投影退化，滚筒沿泥坯局部 X 轴横放。
+        yaw = np.degrees(np.arctan2(directions[:, 0], directions[:, 2]))
+        yaw[np.linalg.norm(directions[:, [0, 2]], axis=1) < 1e-9] = 90.0
+        # 圆柱两端等价，按最短转角插值，避免掉头时多切半圈。
+        turn = (yaw[1] - yaw[0] + 90.0) % 180.0 - 90.0
+        # 第四个参数在 manifold3d 3.x 叫 circular_segments，4.x 叫 quality。
+        # 两端半径相同，按位置传入圆周分段数以兼容两个版本。
+        roller = Manifold.cylinder(
+            self.roller_length_m, self.radius_m, self.radius_m, 48, center=True
+        )
+
+        def at(t):
+            center = centers[0] + t * (centers[1] - centers[0])
+            return roller.rotate((0.0, yaw[0] + t * turn, 0.0)).translate(tuple(center))
+
+        previous = at(0.0)
+        if abs(turn) < 1e-9 and np.array_equal(centers[0], centers[1]):
+            return previous
+        # 平移时两端圆柱的凸包就是连续扫掠体。转向时分段，限制凸包多削的范围。
+        steps = max(1, int(np.ceil(abs(turn) / 10.0)))
+        pieces = []
+        for i in range(1, steps + 1):
+            current = at(i / steps)
+            pieces.append(Manifold.batch_hull([previous, current]))
+            previous = current
+        return Manifold.batch_boolean(pieces, OpType.Add)
+
+    def _roller_intersects(self, cutter):
+        # 以当前泥坯实体为准，空走或重复经过已挖空的槽不计作新的一刀。
+        return (cutter is not None
+                and (self.clay.snapshot_manifold() ^ cutter).volume() > 1e-15)
+
+    def blade_touches_clay(self, blade_root_clay, tip_clay):
+        """判断当前位置的宽刃滚筒是否进入陶泥。"""
+        return self._roller_intersects(self._blade_sweep_cutter(
+            blade_root_clay, tip_clay, blade_root_clay, tip_clay
+        ))
+
+    def shave_line_at(self, start_blade_root_clay, start_tip_clay,
+                      end_blade_root_clay, end_tip_clay):
+        """用实际的滚筒扫掠体做布尔差，切断时只保留最大的主泥坯。"""
         if not self.running:
             return False
-        start_root = np.asarray(start_blade_root_clay, dtype=np.float64)
-        start_tip = np.asarray(start_tip_clay, dtype=np.float64)
-        end_root = np.asarray(end_blade_root_clay, dtype=np.float64)
-        end_tip = np.asarray(end_tip_clay, dtype=np.float64)
-        cut_radius = float(cut_radius_m)
-        depth = float(depth_m)
-        if (start_root.shape != (3,) or start_tip.shape != (3,)
-                or end_root.shape != (3,) or end_tip.shape != (3,)
-                or not np.isfinite([start_root, start_tip, end_root, end_tip]).all()
-                or not np.isfinite([cut_radius, depth]).all()
-                or cut_radius <= 0.0 or depth <= 0.0
-                or not isinstance(samples, (int, np.integer)) or samples < 2):
-            return False
-
         cutter = self._blade_sweep_cutter(
-            start_root,
-            start_tip,
-            end_root,
-            end_tip,
-            cut_radius,
-            depth,
+            start_blade_root_clay, start_tip_clay, end_blade_root_clay, end_tip_clay
         )
-        if cutter is None or not self.clay.subtract(cutter):
+        if not self._roller_intersects(cutter):
+            return False
+        if not self.clay.apply_union_cut(self.clay.snapshot_manifold(), cutter):
             return False
         self._boolean_cut_count += 1
-        self.message = "宽刃刻刀正沿刀刃线削去陶泥表面"
-        return True
-
-    @staticmethod
-    def _blade_sweep_cutter(
-            start_root,
-            start_tip,
-            end_root,
-            end_tip,
-            cut_radius,
-            depth,
-    ):
-        """构造包住上一帧与当前帧整条刀刃线的薄切削体。"""
-        import trimesh
-
-        points = np.asarray(
-            [start_root, start_tip, end_root, end_tip],
-            dtype=np.float64,
+        self.message = (
+            f"宽刃刀滚筒切削中，半径 {self.radius_m * 1000:.1f} mm，"
+            f"长度 {self.roller_length_m * 1000:.1f} mm"
         )
-        direction = points[1] - points[0]
-        length = float(np.linalg.norm(direction))
-        if length < 1e-9:
-            return None
-        x_axis = direction / length
-        midpoint = points.mean(axis=0)
-
-        # 刀刃线的厚度沿泥坯径向；这样线贴住表面时会向内削出一层。
-        radial = midpoint - np.array([0.0, midpoint[1], 0.0])
-        if np.linalg.norm(radial) < 1e-9:
-            radial = np.array([0.0, 0.0, 1.0])
-        y_axis = radial - float(radial @ x_axis) * x_axis
-        if np.linalg.norm(y_axis) < 1e-9:
-            fallback = np.cross(x_axis, np.array([0.0, 1.0, 0.0]))
-            if np.linalg.norm(fallback) < 1e-9:
-                fallback = np.cross(x_axis, np.array([1.0, 0.0, 0.0]))
-            y_axis = fallback
-        y_axis /= np.linalg.norm(y_axis)
-        z_axis = np.cross(x_axis, y_axis)
-        z_axis /= np.linalg.norm(z_axis)
-        axes = np.vstack([x_axis, y_axis, z_axis])
-
-        local_points = points @ axes.T
-        low = local_points.min(axis=0)
-        high = local_points.max(axis=0)
-        center = (low + high) / 2.0
-        margin = max(float(cut_radius), float(depth) * 0.5)
-        extents = np.maximum(high - low + 2.0 * margin, 2.0 * margin)
-        cutter = trimesh.creation.box(extents=extents)
-        transform = np.eye(4)
-        transform[:3, :3] = axes.T
-        transform[:3, 3] = axes.T @ center
-        cutter.apply_transform(transform)
-        return cutter
+        return True
 
     def action(self, action, first_person=True):
         kind = action.get("type")
@@ -484,17 +449,10 @@ class ClaySession:
         elif kind == "demo_flatten":
             self.message = "布尔切削模式不支持固定抹平，请拿刻刀直接切削"
         elif kind == "demo_shave":
-            radius = self.clay.radius
-            root = np.array([0.0, -.025, -radius])
-            tip = np.array([0.0, .025, -radius])
-            self.shave_line_at(
-                root,
-                tip,
-                root,
-                tip,
-                cut_radius_m=.0025,
-                depth_m=.0015,
-            )
+            half = DEFAULT_ROLLER_LENGTH_M / 2
+            root = np.array([-half, 0.0, -self.clay.radius])
+            tip = np.array([half, 0.0, -self.clay.radius])
+            self.shave_line_at(root, tip, root, tip)
         elif kind == "reset":
             self.clay.reset()
             self.clay.set_pose(self.initial_pose)
@@ -540,6 +498,7 @@ class ClaySession:
         center = self.clay.pose_scene[:3, 3] * [1, -1, -1]
         return {"scene_kind": "clay", "running": self.running,
                 "brush_radius_m": self.radius_m, "demo_depth_m": self.depth_m,
+                "roller_length_m": self.roller_length_m,
                 "mesh_version": self.clay.version,
                 "vertex_count": len(self.clay.vertices_local),
                 "triangle_count": len(self.clay.triangles),
@@ -700,6 +659,7 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
             session.message = message or f"已松开{TOOL_LABELS[released]}，返回原位"
 
         def apply(action):
+            nonlocal last_wide_root_clay, last_wide_tip_clay
             if action.get("type") == "source":
                 name = action.get("source")
                 if name not in ("demo", "webcam", "orbbec", "replay"):
@@ -730,7 +690,10 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                 sync_tool_state()
                 session.action(action, scene.first_person)
             else:
+                previous_radius = session.radius_m
                 session.action(action, scene.first_person)
+                if session.radius_m != previous_radius:
+                    last_wide_root_clay = last_wide_tip_clay = None
                 if action.get("type") == "reset":
                     release_active_tool()
                     scene.reset_tools()
@@ -960,59 +923,31 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                         tool_dir_clay /= max(np.linalg.norm(tool_dir_clay), 1e-9)
 
                         if active_tool == "wide_knife":
-                            in_contact = session.blade_touches_clay(
-                                p_root_clay,
-                                p_tip_clay,
+                            # 检查整段扫掠，快速移动时即使两帧都在泥坯外也不会漏切。
+                            if (last_wide_root_clay is None or last_wide_tip_clay is None
+                                    or np.linalg.norm(p_root_clay - last_wide_root_clay) > .12
+                                    or np.linalg.norm(p_tip_clay - last_wide_tip_clay) > .12):
+                                last_wide_root_clay = p_root_clay
+                                last_wide_tip_clay = p_tip_clay
+                            tip_on_clay = session.shave_line_at(
+                                last_wide_root_clay, last_wide_tip_clay, p_root_clay, p_tip_clay
                             )
+                            if tip_on_clay:
+                                scene.update_clay()
+                            last_wide_root_clay = p_root_clay
+                            last_wide_tip_clay = p_tip_clay
                         else:
-                            # 接触判定：笔画内以起点表面为基准，表面被削低
-                            # 不会把刀尖误判成“已经抬笔”。起笔允许 25 mm，
-                            # 已经接触后放宽到 35 mm，便于连续刻多笔。
+                            # 笔画内以起点表面为基准，避免表面被削低后误判为抬笔。
                             contact_limit = 0.035 if knife_on_clay else 0.025
-                            in_contact = (
-                                session.contact_distance(p_tip_clay)
-                                <= contact_limit
-                            )
-                        tip_on_clay = bool(in_contact)
-                        if in_contact:
-                            if active_tool == "wide_knife":
-                                previous_root = last_wide_root_clay
-                                previous_tip = last_wide_tip_clay
-                                if (previous_root is None or previous_tip is None
-                                        or np.linalg.norm(p_root_clay - previous_root) > .12
-                                        or np.linalg.norm(p_tip_clay - previous_tip) > .12):
-                                    previous_root = p_root_clay
-                                    previous_tip = p_tip_clay
-                                shave_depth = .0012 if depth_enabled else .0018
-                                if session.shave_line_at(
-                                        previous_root,
-                                        previous_tip,
-                                        p_root_clay,
-                                        p_tip_clay,
-                                        cut_radius_m=.0025 if depth_enabled else .0035,
-                                        depth_m=shave_depth * (cube_dt * 60),
-                                ):
-                                    scene.update_clay()
-                                last_wide_root_clay = p_root_clay.copy()
-                                last_wide_tip_clay = p_tip_clay.copy()
-                                session.message = "宽刃刻刀正沿刀刃线削去陶泥表面"
-                            else:
-                                if session.carve_at(
-                                        p_tip_clay,
-                                        tool_dir_clay,
-                                        radius=session.radius_m,
-                                        depth=session.depth_m,
-                                ):
-                                    scene.update_clay()
-                                last_wide_root_clay = None
-                                last_wide_tip_clay = None
-                        else:
-                            last_wide_root_clay = None
-                            last_wide_tip_clay = None
-                            if active_tool == "wide_knife":
-                                session.reset_boolean_stroke()
+                            tip_on_clay = session.contact_distance(p_tip_clay) <= contact_limit
+                            if tip_on_clay and session.carve_at(
+                                    p_tip_clay, tool_dir_clay,
+                                    radius=session.radius_m, depth=session.depth_m,
+                            ):
+                                scene.update_clay()
 
                     if active_tool is not None and pinching_hand is None:
+                        last_wide_root_clay = last_wide_tip_clay = None
                         knife_missing_frames += 1
                         if knife_missing_frames >= 6:
                             end_clay_contact()

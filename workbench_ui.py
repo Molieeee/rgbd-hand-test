@@ -377,8 +377,8 @@ class HandWorkbench(tk.Tk):
 
     def _build_studio_sidebar(self, panel):
         self.label(panel, "刻刀与抓取", 12).pack(anchor="w", padx=18, pady=(18, 4))
-        self.label(panel, "布尔刻刀切削半径", 9, MUTED).pack(anchor="w", padx=18, pady=(0, 10))
-        self.label(panel, "刻刀半径 / 厘米", 10).pack(anchor="w", padx=18, pady=(4, 0))
+        self.label(panel, "宽刃刀的滚筒长度随半径等比变化", 9, MUTED).pack(anchor="w", padx=18, pady=(0, 10))
+        self.label(panel, "笔头半径 / 厘米", 10).pack(anchor="w", padx=18, pady=(4, 0))
         tk.Scale(panel, from_=.2, to=1.0, resolution=.05, orient="horizontal",
                  variable=self.brush_radius, command=lambda _value: self.configure_request(),
                  bg=PANEL, fg=TEXT, troughcolor=BG, activebackground=ACCENT, sliderrelief="flat",
@@ -388,7 +388,7 @@ class HandWorkbench(tk.Tk):
                  bg=PANEL, fg=TEXT, troughcolor=BG, activebackground=ACCENT, sliderrelief="flat",
                  highlightthickness=0, bd=0, font=self.font(9)).pack(fill="x", padx=18, pady=(0, 8))
         self.button(panel, "应用参数", self.configure_request, compact=True).pack(fill="x", padx=18, pady=(0, 5))
-        self.applied_label = self.label(panel, "当前：刻刀半径 0.50 厘米 · 抓取 8.0 厘米", 9, MUTED)
+        self.applied_label = self.label(panel, "半径 0.50 · 滚筒长 4.90 · 抓取 8.0 cm", 9, MUTED)
         self.applied_label.pack(anchor="w", padx=18, pady=(3, 14))
         self._rule()
         self.label(panel, "工具与物体", 11).pack(anchor="w", padx=18, pady=(14, 6))
@@ -798,9 +798,11 @@ class HandWorkbench(tk.Tk):
         self.preview_caption.configure(text="无相机演示 · 未使用真实手" if source == "demo" else
                                        "摄像头预览" if self._camera_frame is not None else "输入源未提供图像")
         self.note.configure(text="演示手不参与雕刻；真实手捏合拿起刻刀后靠近泥坯切削。")
+        brush_cm = field(snap, "brush_radius_m", .005) * 100
+        roller_cm = field(snap, "roller_length_m", .049) * 100
         self.applied_label.configure(text=(
-            f"当前：细刻刀半径 {field(snap, 'brush_radius_m', .005)*100:.2f} 厘米 · "
-            f"抓取 {field(snap, 'grab_radius_m', .08)*100:.1f} 厘米"
+            f"半径 {brush_cm:.2f} · 滚筒长 {roller_cm:.2f} · "
+            f"抓取 {field(snap, 'grab_radius_m', .08)*100:.1f} cm"
         ))
         cube_pos = field(obj, "center_m", (0, 0, 0))
         self.debug_label.configure(text=(
@@ -808,8 +810,8 @@ class HandWorkbench(tk.Tk):
             f"网格版本     {field(snap, 'mesh_version', 0)}\n"
             f"切削次数     {changed}\n"
             f"拓扑版本     {field(snap, 'topology_version', 0)}\n"
-            f"细刻刀半径   {field(snap, 'brush_radius_m', 0) * 100:.2f} cm\n"
-            f"宽刃刀       固定刀刃扫掠\n"
+            f"笔头半径     {brush_cm:.2f} cm\n"
+            f"宽刃滚筒长   {roller_cm:.2f} cm\n"
             f"方块位置     {cube_pos[0]:+.2f}, {cube_pos[1]:+.2f}, {cube_pos[2]:+.2f} m\n"
             f"工具状态     {selected_tool or hovered_tool or '待取'}"
         ))
