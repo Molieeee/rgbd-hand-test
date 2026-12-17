@@ -42,7 +42,8 @@ def gingham_cloth(center, table_y, table_center, table_size):
     vs = np.linspace(-depth/2, depth/2, round(depth/cell)+1)
     palette = np.array([[.91, .85, .74], [.72, .43, .37], [.51, .19, .16]])
     half = np.asarray(table_size)/2
-    subdivisions = 4
+    # 格纹颜色按单元铺设，边缘弯折用两级细分已经足够；避免重复生成过密网格。
+    subdivisions = 2
     for row in range(len(vs)-1):
         for col in range(len(us)-1):
             uu, vv = np.meshgrid(np.linspace(us[col], us[col+1], subdivisions+1),
@@ -222,7 +223,7 @@ def wood_table_edges(center, size, table_y):
     sx, sz = np.asarray(size)/2+.00005
     corners = np.array([[-sx, -sz], [sx, -sz], [sx, sz], [-sx, sz]])
     vertices, faces, colors = [], [], []
-    columns, rows = 260, 9
+    columns, rows = 100, 5
     for index in range(4):
         xz = np.linspace(corners[index], corners[(index+1)%4], columns)+center
         yy = np.linspace(table_y-STUDIO_TABLE_THICKNESS, table_y+.00015, rows)
@@ -265,7 +266,7 @@ def cabinet_workbench(center, table_y):
 
     def panel(cx, upper, w, h):
         block((w, h, .008), [cx-w/2, upper-h, front-.007], [.72, .595, .43])
-        xx, yy = np.meshgrid(np.linspace(cx-w/2, cx+w/2, 140), np.linspace(upper-h, upper, 30))
+        xx, yy = np.meshgrid(np.linspace(cx-w/2, cx+w/2, 70), np.linspace(upper-h, upper, 15))
         vertices = np.column_stack((xx.ravel(), yy.ravel(), np.full(xx.size, front-.0071)))
         rows, cols = xx.shape
         a = (np.arange(rows-1)[:, None]*cols+np.arange(cols-1)).ravel()
@@ -305,9 +306,8 @@ def add_studio(vis, clay, table_top):
     geometries.append(slab)
 
     # 适度采样即可承载木纹顶点色；避免桌面网格成为场景的主要开销。
-    # 80×120 = 9,600 个顶点（约 18,700 个三角形），较原先 200×320
-    # 的 64,000 个顶点和 127,000 个三角形减少约 85%；木纹仍由顶点色平滑插值。
-    nx, nz = 80, 120
+    # 60×90 = 5,400 个顶点（约 10,500 个三角形）；木纹仍由顶点色平滑插值。
+    nx, nz = 60, 90
     xx, zz = np.meshgrid(np.linspace(x-sx/2, x+sx/2, nx), np.linspace(table_z-sz/2, table_z+sz/2, nz))
     heights = y+wood_surface_height(xx.ravel()-x, zz.ravel()-table_z)
     vertices = np.column_stack((xx.ravel(), heights, zz.ravel()))
