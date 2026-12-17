@@ -237,9 +237,8 @@ class ToolRack:
     def _refresh_rings(self) -> None:
         for name in self.tools:
             color = None
-            if name == self._selected:
-                color = SELECTED_COLOR
-            elif name == self._hover:
+            # 选取状态不再显示桌面圆环；只保留鼠标/手悬停时的提示环。
+            if name == self._hover:
                 color = HOVER_COLOR
             ring = self._ring_for(name)
             if color is None:

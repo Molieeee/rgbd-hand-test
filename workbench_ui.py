@@ -409,19 +409,15 @@ class HandWorkbench(tk.Tk):
         tool = tk.Frame(panel, bg=CARD, padx=12, pady=10)
         tool.pack(fill="x", padx=18, pady=(0, 10))
         self.label(tool, "●   双刻刀切削", 11, ACCENT).pack(anchor="w")
-        self.label(tool, "捏合拿取工具，贴近泥坯切削", 9, MUTED).pack(anchor="w", pady=(4, 0))
+        self.label(tool, "点击选取后用鼠标操控刻刀，左键按住切削", 9, MUTED).pack(anchor="w", pady=(4, 0))
         self.label(tool, "宽刃滚筒长度随笔头半径等比变化", 9, MUTED).pack(anchor="w")
         self.label(panel, "笔头半径 / 厘米", 10).pack(anchor="w", padx=18, pady=(4, 0))
         tk.Scale(panel, from_=.2, to=1.0, resolution=.05, orient="horizontal",
                  variable=self.brush_radius, command=lambda _value: self.configure_request(),
                  bg=PANEL, fg=TEXT, troughcolor="#C1CCBA", activebackground=BUTTON, sliderrelief="flat",
                  highlightthickness=0, bd=0, width=8, sliderlength=24, font=self.font(9)).pack(fill="x", padx=18, pady=(0, 8))
-        self.label(panel, "刻刀抓取半径 / 厘米", 10).pack(anchor="w", padx=18, pady=(4, 0))
-        tk.Scale(panel, from_=3, to=15, resolution=.5, orient="horizontal", variable=self.radius,
-                 bg=PANEL, fg=TEXT, troughcolor="#C1CCBA", activebackground=BUTTON, sliderrelief="flat",
-                 highlightthickness=0, bd=0, width=8, sliderlength=24, font=self.font(9)).pack(fill="x", padx=18, pady=(0, 8))
         self.button(panel, "应用参数", self.configure_request, primary=True, compact=True).pack(fill="x", padx=18, pady=(0, 5))
-        self.applied_label = self.label(panel, "半径 0.50 · 滚筒长 4.90 · 抓取 8.0 cm", 9, MUTED)
+        self.applied_label = self.label(panel, "半径 0.50 · 滚筒长 4.90 cm", 9, MUTED)
         self.applied_label.pack(anchor="w", padx=18, pady=(3, 14))
         self._rule()
         self.label(panel, "刻刀操作", 11).pack(anchor="w", padx=18, pady=(14, 6))
@@ -431,11 +427,9 @@ class HandWorkbench(tk.Tk):
         interaction.columnconfigure(0, weight=1)
         interaction.columnconfigure(1, weight=1)
         for index, (text, action) in enumerate((
-            ("悬停细刻刀", {"type": "tool_hover", "tool": "knife"}),
-            ("拿取细刻刀", {"type": "tool_select", "tool": "knife"}),
-            ("悬停宽刃刀", {"type": "tool_hover", "tool": "wide_knife"}),
-            ("拿取宽刃刀", {"type": "tool_select", "tool": "wide_knife"}),
-            ("放回刻刀", {"type": "tool_release"}),
+            ("选取细刻刀", {"type": "mouse_select", "tool": "knife"}),
+            ("选取宽刃刀", {"type": "mouse_select", "tool": "wide_knife"}),
+            ("放下刻刀", {"type": "mouse_release"}),
         )):
             self.button(
                 interaction,
@@ -445,7 +439,7 @@ class HandWorkbench(tk.Tk):
             ).grid(
                 row=index // 2,
                 column=index % 2,
-                columnspan=2 if action["type"] == "tool_release" else 1,
+                columnspan=2 if action["type"] == "mouse_release" else 1,
                 sticky="ew",
                 padx=self.px(4),
                 pady=self.px(4),
@@ -474,9 +468,6 @@ class HandWorkbench(tk.Tk):
         self.distance_label = self.label(panel, "")  # 保留统一快照界面，不占用侧栏空间。
         self.camera_panel = tk.Frame(panel, bg=PANEL)
         self.demo_hand_controls = tk.Frame(panel, bg=PANEL)
-        self.button(self.demo_hand_controls, "张掌预览", lambda: self._action("demo_hand", pinching=False), compact=True).pack(side="left", padx=(0, 4))
-        self.button(self.demo_hand_controls, "捏合预览", lambda: self._action("demo_hand", pinching=True), compact=True).pack(side="left")
-        self.demo_hand_controls.pack(fill="x", padx=18, pady=(8, 0))
         self.preview = tk.Canvas(self.camera_panel, height=106, bg=BG, highlightthickness=0)
         self.preview.pack(fill="x")
         self.preview.bind("<Configure>", lambda event: self.draw_preview())
@@ -819,12 +810,11 @@ class HandWorkbench(tk.Tk):
             self.camera_panel.pack(fill="x", padx=self.px(18), pady=self.px(10), before=self.hint_label)
         self.preview_caption.configure(text="无相机演示 · 未使用真实手" if source == "demo" else
                                        "摄像头预览" if self._camera_frame is not None else "输入源未提供图像")
-        self.note.configure(text="演示手不参与雕刻；真实手捏合拿起刻刀后靠近泥坯切削。")
+        self.note.configure(text="点击选取刻刀后，用鼠标在泥坯上左键按住切削。")
         brush_cm = field(snap, "brush_radius_m", .005) * 100
         roller_cm = field(snap, "roller_length_m", .049) * 100
         self.applied_label.configure(text=(
-            f"半径 {brush_cm:.2f} · 滚筒长 {roller_cm:.2f} · "
-            f"抓取 {field(snap, 'grab_radius_m', .08)*100:.1f} cm"
+            f"半径 {brush_cm:.2f} · 滚筒长 {roller_cm:.2f} cm"
         ))
         self.debug_label.configure(text=(
             f"顶点数        {field(snap, 'vertex_count', 0)}\n"

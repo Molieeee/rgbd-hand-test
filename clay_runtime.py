@@ -1,6 +1,7 @@
 """泥坯后端：在创建 Open3D 窗口的进程内维护网格与输入源。"""
 from __future__ import annotations
 
+import sys
 import time
 from types import SimpleNamespace
 
@@ -50,6 +51,158 @@ def preview_frame(image, previous=None):
              and image.shape[2] == 3 and np.isfinite(image[::16, ::16]).all()
              and np.max(np.std(image[::16, ::16], axis=(0, 1))) > .003)
     return (np.clip(image * 255, 0, 255).astype(np.uint8) if valid else previous), not valid
+
+
+class MouseProbe:
+    """把 Win32 光标位置反投影成相机射线，并检测左键状态。"""
+
+    def __init__(self, scene, plane_y, title):
+        self.scene = scene
+        self.plane_y = float(plane_y)
+        self.user32 = None
+        self.hwnd = None
+        self._was_left = False
+        self._press_xy = None
+        self.left_down = False
+        self.last_ray = None
+        if sys.platform != "win32" or not isinstance(title, str):
+            return
+        import ctypes
+        from ctypes import wintypes
+
+        self.ctypes = ctypes
+        self.wintypes = wintypes
+        user32 = ctypes.windll.user32
+        user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+        user32.FindWindowW.restype = wintypes.HWND
+        user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.GetClientRect.restype = wintypes.BOOL
+        user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+        user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+        user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+        user32.GetAsyncKeyState.restype = ctypes.c_short
+        self.user32 = user32
+        self.hwnd = user32.FindWindowW(None, title)
+        if not self.hwnd:
+            print("warning: Open3D window not found; mouse control disabled")
+
+    def _ray(self, x, y, width, height):
+        if width <= 0 or height <= 0:
+            return None
+        params = self.scene.vis.get_view_control().convert_to_pinhole_camera_parameters()
+        intrinsic = params.intrinsic
+        if intrinsic.width <= 0 or intrinsic.height <= 0:
+            return None
+        matrix = np.asarray(intrinsic.intrinsic_matrix, dtype=np.float64)
+        fx, fy = matrix[0, 0], matrix[1, 1]
+        cx, cy = matrix[0, 2], matrix[1, 2]
+        if abs(fx) < 1e-9 or abs(fy) < 1e-9:
+            return None
+        px = float(x) / width * intrinsic.width
+        py = float(y) / height * intrinsic.height
+        direction_camera = np.array(
+            [(px - cx) / fx, (py - cy) / fy, 1.0], dtype=np.float64
+        )
+        extrinsic = np.asarray(params.extrinsic, dtype=np.float64)
+        rotation = extrinsic[:3, :3]
+        translation = extrinsic[:3, 3]
+        center = -rotation.T @ translation
+        direction = rotation.T @ direction_camera
+        direction /= np.linalg.norm(direction)
+        return center, direction
+
+    def _plane_hit(self, ray):
+        if ray is None:
+            return None
+        center, direction = ray
+        if abs(direction[1]) < 1e-8:
+            return None
+        scale = (self.plane_y - center[1]) / direction[1]
+        if scale <= 0:
+            return None
+        return center + scale * direction
+
+    def update(self):
+        """返回 (桌面交点, 相机射线, 是否在窗口内, 左键按下, 按下瞬间, 松开瞬间)。"""
+        if self.user32 is None or not self.hwnd:
+            return None, None, False, False, False, False
+        ctypes = self.ctypes
+        wintypes = self.wintypes
+        rect = wintypes.RECT()
+        if not self.user32.GetClientRect(self.hwnd, ctypes.byref(rect)):
+            return None, None, False, False, False, False
+        origin = wintypes.POINT(0, 0)
+        self.user32.ClientToScreen(self.hwnd, ctypes.byref(origin))
+        cursor = wintypes.POINT()
+        self.user32.GetCursorPos(ctypes.byref(cursor))
+        x = cursor.x - origin.x
+        y = cursor.y - origin.y
+        inside = 0 <= x < rect.right and 0 <= y < rect.bottom
+        left = bool(self.user32.GetAsyncKeyState(0x01) & 0x8000)
+        left_pressed = left and not self._was_left
+        left_released = (not left) and self._was_left
+        self._was_left = left
+        self.left_down = left
+        ray = self._ray(x, y, rect.right, rect.bottom) if inside else None
+        self.last_ray = ray
+        return self._plane_hit(ray), ray, inside, left, left_pressed, left_released
+
+
+def ray_mesh_hit(scene, ray):
+    """射线与当前布尔泥坯显示网格求交，返回 (距离, 场景点, 朝外法线)。"""
+    if ray is None or scene.clay_visual is None:
+        return None
+    origin, direction = ray
+    vertices = np.asarray(scene.clay_visual.vertices, dtype=np.float64)
+    triangles = np.asarray(scene.clay_visual.triangles, dtype=np.int64)
+    v0 = vertices[triangles[:, 0]]
+    v1 = vertices[triangles[:, 1]]
+    v2 = vertices[triangles[:, 2]]
+    e1 = v1 - v0
+    e2 = v2 - v0
+    pvec = np.cross(direction, e2)
+    det = np.einsum("ij,ij->i", e1, pvec)
+    valid = np.abs(det) > 1e-12
+    if not np.any(valid):
+        return None
+    inv_det = np.zeros_like(det)
+    inv_det[valid] = 1.0 / det[valid]
+    tvec = origin - v0
+    u = np.einsum("ij,ij->i", tvec, pvec) * inv_det
+    qvec = np.cross(tvec, e1)
+    v = np.einsum("ij,j->i", qvec, direction) * inv_det
+    t = np.einsum("ij,ij->i", e2, qvec) * inv_det
+    valid &= (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1.0 + 1e-9) & (t > 1e-6)
+    if not np.any(valid):
+        return None
+    index = int(np.argmin(np.where(valid, t, np.inf)))
+    distance = float(t[index])
+    point = origin + distance * direction
+    normal = np.cross(e1[index], e2[index])
+    normal /= np.linalg.norm(normal)
+    if float(normal @ direction) > 0.0:
+        normal = -normal
+    return distance, point, normal
+
+
+def tool_pose_for_tip(tool, tip_scene, normal_scene):
+    """生成让刀尖落在 tip_scene、刀身沿表面法线的 4x4 位姿。"""
+    normal = np.asarray(normal_scene, dtype=np.float64)
+    normal /= max(np.linalg.norm(normal), 1e-9)
+    x_axis = -normal
+    up = np.array([0.0, 1.0, 0.0])
+    if abs(float(x_axis @ up)) > 0.95:
+        up = np.array([0.0, 0.0, 1.0])
+    y_axis = up - float(up @ x_axis) * x_axis
+    y_axis /= max(np.linalg.norm(y_axis), 1e-9)
+    z_axis = np.cross(x_axis, y_axis)
+    z_axis /= max(np.linalg.norm(z_axis), 1e-9)
+    y_axis = np.cross(z_axis, x_axis)
+    rotation = np.column_stack((x_axis, y_axis, z_axis))
+    pose = np.eye(4)
+    pose[:3, :3] = rotation
+    pose[:3, 3] = np.asarray(tip_scene) - rotation @ tool.tip_local
+    return pose
 
 
 class ClaySession:
@@ -408,6 +561,11 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
     knife_missing_frames = 0
     knife_on_clay = False
     clay_missing_frames = 0
+    mouse_tool = None
+    mouse_probe = None
+    mouse_prev_root = None
+    mouse_prev_tip = None
+    mouse_camera_lock = None
 
     # 坐标变换矩阵：相机系转场景系
     M3 = np.diag([1.0, -1.0, -1.0])
@@ -476,6 +634,9 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                       table_top=args.table_top, first_person=args.view == "first",
                       eye_distance=args.eye_distance, eye_height=args.eye_height,
                       show_box=False, show_tool_rack=True)
+        mouse_probe = MouseProbe(
+            scene, -args.table_top + 0.02, scene.vis.get_window_name()
+        )
 
         def sync_tool_state():
             if scene.tool_rack is None:
@@ -519,13 +680,30 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
             session.reset_boolean_stroke()
             session.message = message or f"已松开{TOOL_LABELS[released]}，返回原位"
 
+        def release_mouse_tool(message=None):
+            nonlocal mouse_tool, mouse_prev_root, mouse_prev_tip, mouse_camera_lock
+            if mouse_tool is None:
+                return
+            released = mouse_tool
+            scene.tool_rack.set_pose(released, scene.tool_rack.tools[released].T0)
+            scene.select_tool(None)
+            mouse_tool = None
+            mouse_prev_root = None
+            mouse_prev_tip = None
+            mouse_camera_lock = None
+            session.reset_boolean_stroke()
+            session.selected_tool = None
+            session.message = message or f"已放下{TOOL_LABELS[released]}"
+
         def apply(action):
             nonlocal last_wide_root_clay, last_wide_tip_clay
+            nonlocal mouse_tool, mouse_prev_root, mouse_prev_tip, mouse_camera_lock
             if action.get("type") == "source":
                 name = action.get("source")
                 if name not in ("demo", "webcam", "orbbec", "replay"):
                     raise ValueError("未知输入源")
                 release_active_tool()
+                release_mouse_tool()
                 open_input(name)
             elif action.get("type") == "view":
                 scene._frame_view()
@@ -545,8 +723,27 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                 scene.select_tool(name)
                 sync_tool_state()
                 session.action(action, scene.first_person)
+            elif action.get("type") == "mouse_select":
+                name = action.get("tool")
+                if scene.tool_rack is None or name not in scene.tool_rack.tools:
+                    raise ValueError("未知工具")
+                release_active_tool()
+                mouse_tool = name
+                mouse_prev_root = None
+                mouse_prev_tip = None
+                mouse_camera_lock = None
+                scene.select_tool(name)
+                sync_tool_state()
+                session.action({"type": "tool_select", "tool": name}, scene.first_person)
+                session.message = f"已选取{TOOL_LABELS[name]}，移动鼠标，左键按住切削"
+            elif action.get("type") == "mouse_release":
+                release_mouse_tool()
+                scene.select_tool(None)
+                sync_tool_state()
+                session.action({"type": "tool_release"}, scene.first_person)
             elif action.get("type") == "tool_release":
                 release_active_tool()
+                release_mouse_tool()
                 scene.select_tool(None)
                 sync_tool_state()
                 session.action(action, scene.first_person)
@@ -557,9 +754,11 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                     last_wide_root_clay = last_wide_tip_clay = None
                 if action.get("type") == "reset":
                     release_active_tool()
+                    release_mouse_tool()
                     scene.reset_tools()
                 elif not session.running:
                     release_active_tool()
+                    release_mouse_tool()
                     sync_tool_state()
                 scene.set_grid_visible(session.grid)
                 scene.update_clay()
@@ -574,14 +773,14 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
         for letter, action in (("R", {"type": "reset"}),
                                ("V", {"type": "view"}), ("A", {"type": "turn", "angle": -.15}),
                                ("F", {"type": "turn", "angle": .15}),
-                               ("T", {"type": "tool_select", "tool": "knife"}),
+                               ("T", {"type": "mouse_select", "tool": "knife"}),
                                ("H", {"type": "tool_hover", "tool": "knife"}),
-                               ("Y", {"type": "tool_select", "tool": "wide_knife"}),
+                               ("Y", {"type": "mouse_select", "tool": "wide_knife"}),
                                ("U", {"type": "tool_hover", "tool": "wide_knife"}),
-                               ("G", {"type": "tool_release"})):
+                               ("G", {"type": "mouse_release"})):
             scene.vis.register_key_callback(ord(letter), key(action))
         open_input(selected_source)
-        print("统一场景已启动：T/H 细刻刀，Y/U 宽刃刻刀，G 放回，"
+        print("统一场景已启动：T 细刻刀，Y 宽刃刻刀，G 放下，鼠标左键切削，"
               "A/F 转动，V 视角，Q 退出", flush=True)
         while not (should_stop and should_stop()):
             quit_requested = False
@@ -723,7 +922,7 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                         session.message = "已停止旋转"
 
                 tip_on_clay = False
-                if scene.tool_rack is not None:
+                if scene.tool_rack is not None and mouse_tool is None:
                     if active_tool is None:
                         pinching_hand = next(
                             (h for h in hands
@@ -820,6 +1019,77 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                 elif tip_on_clay:
                     knife_on_clay = True
                     clay_missing_frames = 0
+
+            if mouse_tool is not None and mouse_probe is not None:
+                if mouse_camera_lock is not None and mouse_probe.left_down:
+                    scene.vis.get_view_control().convert_from_pinhole_camera_parameters(
+                        mouse_camera_lock, True
+                    )
+                point, ray, inside, left_down, left_pressed, left_released = (
+                    mouse_probe.update()
+                )
+                hit = ray_mesh_hit(scene, ray)
+                if hit is not None:
+                    _, hit_point, hit_normal = hit
+                    on_clay = True
+                elif point is not None:
+                    hit_point = point
+                    hit_normal = np.array([0.0, 1.0, 0.0])
+                    on_clay = False
+                else:
+                    hit_point = None
+                    hit_normal = None
+                    on_clay = False
+                if left_pressed and left_down:
+                    mouse_camera_lock = (
+                        scene.vis.get_view_control()
+                        .convert_to_pinhole_camera_parameters()
+                    )
+                if hit_point is not None:
+                    tool = scene.tool_rack.tools[mouse_tool]
+                    T_scene = tool_pose_for_tip(tool, hit_point, hit_normal)
+                    scene.tool_rack.set_pose(mouse_tool, T_scene)
+                    if left_down and on_clay:
+                        pose = session.clay.pose_scene
+                        rotation = pose[:3, :3]
+                        translation = pose[:3, 3]
+                        p_local = rotation.T @ (hit_point - translation)
+                        n_local = rotation.T @ hit_normal
+                        n_local /= max(np.linalg.norm(n_local), 1e-9)
+                        if mouse_tool == "wide_knife":
+                            root_scene = (
+                                T_scene[:3, :3] @ tool.blade_root_local
+                                + T_scene[:3, 3]
+                            )
+                            root_local = rotation.T @ (root_scene - translation)
+                            if mouse_prev_root is None or mouse_prev_tip is None:
+                                mouse_prev_root = root_local.copy()
+                                mouse_prev_tip = p_local.copy()
+                            if session.shave_line_at(
+                                mouse_prev_root, mouse_prev_tip,
+                                root_local, p_local,
+                            ):
+                                scene.update_clay()
+                            mouse_prev_root = root_local.copy()
+                            mouse_prev_tip = p_local.copy()
+                        else:
+                            direction_scene = T_scene[:3, :3] @ np.array(
+                                [1.0, 0.0, 0.0]
+                            )
+                            direction_local = rotation.T @ direction_scene
+                            direction_local /= max(
+                                np.linalg.norm(direction_local), 1e-9
+                            )
+                            if session.carve_at(
+                                p_local, direction_local,
+                                radius=session.radius_m, depth=session.depth_m,
+                            ):
+                                scene.update_clay()
+                if left_released:
+                    mouse_camera_lock = None
+                    mouse_prev_root = None
+                    mouse_prev_tip = None
+                    session.reset_boolean_stroke()
 
             scene.set_hand_style(session.hand_style)
             active_hands = [
