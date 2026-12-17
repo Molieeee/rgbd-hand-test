@@ -18,7 +18,8 @@ import open3d as o3d
 
 from perception.hand3d import HAND_CONNECTIONS, INDEX_TIP, THUMB_TIP
 from .clay_mesh import ClayMesh
-from .studio import add_studio, configure_studio_lighting
+from .studio import (add_studio, configure_studio_lighting,
+                     STUDIO_TABLE_SIZE, STUDIO_TABLE_BACK_OFFSET)
 from .hand_mesh import SolidHandVisual
 from .tool_rack import ToolRack
 
@@ -159,20 +160,6 @@ class Scene:
         self.hands = [SolidHandVisual(self.vis) if self.hand_style == "solid" else HandVisual(self.vis, joint_radius)
                       for _ in range(max_hands)]
 
-        # 立方体：几何中心在原点，便于直接用物体的 4x4 位姿摆放。
-        box = o3d.geometry.TriangleMesh.create_box(object_size, object_size, object_size)
-        box.translate(-np.array([object_size / 2.0] * 3))
-        box.paint_uniform_color(OBJECT_COLOR)
-        box.compute_vertex_normals()
-        self.box = box
-        self._box_vertices = np.asarray(box.vertices).copy()
-        self._box_normals = np.asarray(box.vertex_normals).copy()
-        self._object_grabbed = False
-        self._object_near = False
-        self._last_object_T: np.ndarray | None = None
-
-        # 先把物体放到初始场景位置，再添加几何体。
-        self.box.translate(np.array([0.0, 0.0, -self.focus_distance]), relative=True)
         self.clay = clay
         self.show_box = (clay is None) if show_box is None else bool(show_box)
         self.clay_visual = None
@@ -180,7 +167,18 @@ class Scene:
         self._clay_shape_version = -1
         self._clay_topology_version = -1
         self._initial_clay_pose = None
+        self.box = None
         if self.show_box:
+            self.box = o3d.geometry.TriangleMesh.create_box(object_size, object_size, object_size)
+            self.box.translate(-np.array([object_size / 2.0] * 3))
+            self.box.paint_uniform_color(OBJECT_COLOR)
+            self.box.compute_vertex_normals()
+            self._box_vertices = np.asarray(self.box.vertices).copy()
+            self._box_normals = np.asarray(self.box.vertex_normals).copy()
+            self._object_grabbed = False
+            self._object_near = False
+            self._last_object_T: np.ndarray | None = None
+            self.box.translate(np.array([0.0, 0.0, -self.focus_distance]), relative=True)
             self.vis.add_geometry(self.box, reset_bounding_box=True)
         if clay is not None:
             self._initial_clay_pose = clay.pose_scene
@@ -208,8 +206,8 @@ class Scene:
         sx, sz = self.table_size
         center_z = self.table_center_z
         if self.clay is not None:
-            sx, sz = .78, .56
-            center_z = -self.clay.pose_scene[2, 3]
+            sx, sz = STUDIO_TABLE_SIZE
+            center_z = -self.clay.pose_scene[2, 3] - STUDIO_TABLE_BACK_OFFSET
         thickness = 0.02
         top_scene_y = -self.table_top
         center = np.array([0.0, top_scene_y - thickness / 2.0, -self.table_center_z])
@@ -298,11 +296,11 @@ class Scene:
         if self.clay is not None:
             # 将泥坯和转盘作为主角；只调整观察相机，不改变手部坐标。
             target = self.clay.pose_scene[:3, 3].copy()
-            target[1] -= .025
+            target[1] -= .135
             if self.first_person:
-                eye = target + np.array([.045, self.eye_height * .72, -self.eye_distance * 1.02])
+                eye = target + np.array([.025, self.eye_height * 1.30, -self.eye_distance * 1.90])
             else:
-                eye = target + np.array([-.045, .11, .45])
+                eye = target + np.array([-.025, .23, .60])
         up = np.array([0.0, 1.0, 0.0])
         front = target - eye
         front /= np.linalg.norm(front)
@@ -363,6 +361,8 @@ class Scene:
     def update_object(
         self, object_T_cam: np.ndarray, grabbed: bool = False, near: bool = False
     ) -> None:
+        if self.box is None:
+            return
         object_T_cam = np.asarray(object_T_cam, dtype=np.float64)
         if (
             self._last_object_T is not None
@@ -394,8 +394,7 @@ class Scene:
                 color = OBJECT_COLOR
             self.box.paint_uniform_color(color)
 
-        if self.show_box:
-            self.vis.update_geometry(self.box)
+        self.vis.update_geometry(self.box)
 
     # ---- 工具架 ----------------------------------------------------------
 

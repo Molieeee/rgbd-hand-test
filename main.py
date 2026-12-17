@@ -1,7 +1,7 @@
 """泥坯工作台与 RGB-D 手部三维交互。
 
 默认启动 Tk 工作台和独立 Open3D 统一场景，不访问摄像头。
-同一场景包含泥坯、刻刀工具架和可抓取方块；--source webcam/orbbec/replay
+同一场景包含泥坯、转盘和双刻刀工具架；--source webcam/orbbec/replay
 将真实输入骨架接到同一场景；--no-ui 仅启动三维窗口；
 --scene cube 保留旧版独立立方体抓取演示。
 
@@ -131,7 +131,7 @@ def parse_args(argv=None):
     p.add_argument("--ema", type=float, default=0.7, help="EMA 系数，越大越平滑")
     p.add_argument("--grab-radius", type=float, default=0.08, help="抓取判定半径 (m)")
     p.add_argument("--object-pos", type=float, nargs=3, default=None,
-                   help="方块初始位置（相机坐标，米）；统一场景默认放在桌面右侧")
+                   help="独立 cube 模式的方块初始位置（相机坐标，米）")
     p.add_argument("--table-top", type=float, default=TABLE_TOP,
                    help="桌面上表面在相机系中的 y (m，向下为正)")
     p.add_argument("--view", choices=["first", "camera"], default="first",

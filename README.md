@@ -71,13 +71,13 @@ python main.py --source orbbec --orbbec-align auto
 多台设备可用 `--orbbec-serial <序列号>` 指定；需要强制验证某一种
 对齐路径时使用 `--orbbec-align hw` 或 `--orbbec-align sw`。
 
-默认工作台展示圆柱泥坯、陶艺桌面、双刻刀工具架和可抓取方块。侧栏可直接悬停或拿取细尖刻刀与宽刃刻刀、演示方块抓取，并显示工具状态；按钮还可应用参数、转动泥坯、暂停和复位。泥坯使用 `trimesh + manifold3d` 布尔差切削，拓扑可随刀体扫掠变化。工作台中央画面来自 Open3D 实际渲染，鼠标拖动观察、滚轮缩放。独立 Open3D 窗口中 `T/H` 细尖刻刀、`Y/U` 宽刃刻刀、`G` 放回、`C` 方块演示、`R` 复位、`A/F` 转动、`V` 恢复视角、`Q` 或 `Esc` 退出。
+默认工作台展示圆柱泥坯、陶艺桌面和双刻刀工具架。侧栏可直接悬停或拿取细尖刻刀与宽刃刻刀，并显示工具状态；按钮还可应用参数、转动泥坯、暂停和复位。泥坯使用 `trimesh + manifold3d` 布尔差切削，拓扑可随刀体扫掠变化。工作台中央画面来自 Open3D 实际渲染，鼠标拖动观察、滚轮缩放。独立 Open3D 窗口中 `T/H` 细尖刻刀、`Y/U` 宽刃刻刀、`G` 放回、`R` 复位、`A/F` 转动、`V` 恢复视角、`Q` 或 `Esc` 退出。
 
 场景采用灰陶泥坯、双层陶艺转盘和浅木桌，参考网格默认关闭。工作台使用暖灰与鼠尾草绿配色，常用操作在视图下方，显示选项和模型数据可折叠。配置与坐标变化见 [陶艺工作室视觉更新](docs/clay/studio-design.md)。
 
 泥坯工作台默认显示白色手套实体手，使用本地 MIT WebXR 手模型；demo 模式可预览张掌和捏合，真实输入模式则跟随 21 点姿态。可在“显示与模型信息”中隐藏三维手或切换骨架调试。演示手不触发雕刻，详见 [实体手说明与模型来源](docs/clay/solid-hand.md)。
 
-`--source webcam/orbbec/replay` 把真实手接入同一场景：捏合点可以操作工具架和方块，捏合拿起刻刀后即可贴近泥坯雕刻。宽刃刻刀位于原刻刀下方 8 cm，实际切削体为横放的圆柱，笔头半径滑块同时调节滚筒半径与长度。输入源失败不会关闭统一场景，可在侧栏切回 `demo`。回放目录通过 `--replay-dir` 指定。完整接入说明见 [泥坯工作台](docs/clay/workbench-integration.md)。
+`--source webcam/orbbec/replay` 把真实手接入同一场景：捏合点可以操作工具架，捏合拿起刻刀后即可贴近泥坯雕刻。宽刃刻刀位于原刻刀下方 8 cm，实际切削体为横放的圆柱，笔头半径滑块同时调节滚筒半径与长度。输入源失败不会关闭统一场景，可在侧栏切回 `demo`。回放目录通过 `--replay-dir` 指定。完整接入说明见 [泥坯工作台](docs/clay/workbench-integration.md)。
 
 以下立方体抓取、重力等说明对应 `--scene cube` 模式。
 
@@ -126,7 +126,7 @@ Webcam 模式下 MediaPipe 的 world landmarks 让捏合点比手腕靠近摄像
 
 ```bash
 python main.py --source webcam --table-top 0.15        # 桌面抬高 3 cm，掉落后更好捡
-python main.py --source webcam --object-pos 0 0.02 0.5 # 换一个悬浮位置
+python main.py --scene cube --source webcam --object-pos 0 0.02 0.5 # 换一个悬浮位置
 ```
 
 | 参数 | 默认 | 含义 |
@@ -175,7 +175,7 @@ workbench_ui.py  独立的 Tkinter 手势交互工作台
 
 在 `main.py` 所在目录运行 `python workbench_ui.py`，默认连接 Open3D 泥坯后端。需要 Python 的 `tkinter` 模块和 `requirements.txt` 中的 Pillow。使用 `--legacy-demo` 才启动原模拟手与立方体 Canvas 原型。
 
-`python workbench_ui.py --external` 保留等待外部数据的原型接口。`workbench_app.py` 在主进程运行 Tk，通过有界队列向独立 Open3D 进程传动作和最新快照；窗口关闭时清理后端。`main.py` 默认使用该集成入口，主场景同时包含泥坯、刻刀架和方块；`--scene cube` 仅保留旧版独立抓取入口。
+`python workbench_ui.py --external` 保留等待外部数据的原型接口。`workbench_app.py` 在主进程运行 Tk，通过有界队列向独立 Open3D 进程传动作和最新快照；窗口关闭时清理后端。`main.py` 默认使用该集成入口，主场景包含泥坯、转盘和刻刀架；`--scene cube` 仅保留旧版独立抓取入口。
 
 ### 双刻刀雕刻
 
@@ -188,7 +188,7 @@ workbench_ui.py  独立的 Tkinter 手势交互工作台
 ## 「隔空捏泥人」本地方案
 
 - `capture/` 和 `perception/` 可提供相机坐标系下的 21 个三维手部关键点，`interaction/gesture_fsm.py` 可提供捏合、握拳和张掌状态。
-- 当前使用本地 Tkinter 工作台与独立 Open3D 窗口。圆柱泥坯、局部形状刷新、双刻刀捏合雕刻、方块抓取和对应无相机演示已实现。
+- 当前使用本地 Tkinter 工作台与独立 Open3D 窗口。圆柱泥坯、局部形状刷新、双刻刀捏合雕刻和无相机双手预览已实现。
 - 宽刃刻刀把连续刀刃根点和刀尖位置转换到泥坯局部坐标，用横置滚筒在前后帧之间连续扫掠，按实际相交体积切削，并刷新可变拓扑显示网格。
 
 ## 关键实现说明

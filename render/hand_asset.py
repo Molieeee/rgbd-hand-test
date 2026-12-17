@@ -128,16 +128,30 @@ def deform_hand(asset, points):
     return np.sum(transformed * asset["weights"][:, :, None], axis=1)
 
 
-def demo_hand_points(pinching=False):
+def demo_hand_points(pinching=False, handedness="right"):
     """使用资产本身的解剖比例生成演示姿态，避免将长直杆比例带入新模型。"""
+    if handedness not in ("left", "right"):
+        raise ValueError("handedness must be left or right")
     rest = load_hand_asset("right")["reference"]
     rotation = np.diag([1., -1., -1.]) @ _basis(rest).T
-    points = (rest-rest[0]) @ rotation.T * .78 + [-.14, .12, .5]
+    points = (rest-rest[0]) @ rotation.T * .74
+    # 放松的指节弧度保留各骨段长度；只作用于演示夹具。
+    for _, chain in CHAINS[1:]:
+        original = points[list(chain)].copy()
+        for step in range(1, 4):
+            angle = .25 * step
+            curl = np.array([[1, 0, 0], [0, np.cos(angle), -np.sin(angle)],
+                             [0, np.sin(angle), np.cos(angle)]])
+            points[chain[step]] = points[chain[step-1]] + curl @ (original[step]-original[step-1])
+    points += [-.16, .16, .48]
     if pinching:
         goal = points[5] + [-.012, -.018, .008]
         for chain, offset in (((5, 6, 7, 8), [.0015, 0, 0]), ((1, 2, 3, 4), [-.0015, 0, 0])):
             pose = points[list(chain)].copy()
             lengths = np.linalg.norm(np.diff(pose, axis=0), axis=1)
+            if chain[0] == 5:
+                # 为食指指定朝掌心弯曲的初始方向，避免求解折回穿过指根。
+                pose[1:3, 2] += .025
             origin = pose[0].copy()
             target = goal + offset
             for _ in range(24):
@@ -148,4 +162,11 @@ def demo_hand_points(pinching=False):
                 for i in range(3):
                     pose[i+1] = pose[i] + lengths[i]*_unit(pose[i+1]-pose[i], [0, -1, 0])
             points[list(chain)] = pose
+    # 手掌侧向泥坯，避免五指正对观察者的标本式展示。
+    angle = -.85
+    turn = np.array([[np.cos(angle), 0, np.sin(angle)], [0, 1, 0],
+                     [-np.sin(angle), 0, np.cos(angle)]])
+    points = (points-points[0]) @ turn.T + points[0]
+    if handedness == "left":
+        points[:, 0] *= -1
     return points

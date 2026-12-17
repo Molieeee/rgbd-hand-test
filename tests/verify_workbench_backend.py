@@ -95,7 +95,7 @@ def main():
                 continue
             assert snap["scene_rgb"].shape == (480, 640, 3)
             assert snap["scene_rgb"].std() > 10
-            assert snap["object"]["kind"] == "cube"
+            assert "object" not in snap and "object_pinch_distance_m" not in snap
             assert snap["tool_shelf"] == [
                 {"name": "knife", "label": "刻刀"},
                 {"name": "wide_knife", "label": "宽刃刻刀"},
@@ -104,6 +104,8 @@ def main():
             last_source = snap.get("source")
             last_hands = snap.get("hands", [])
             if phase == 0:
+                assert {hand["handedness"] for hand in snap["hands"]} == {"left", "right"}
+                assert all(hand["synthetic"] for hand in snap["hands"])
                 initial = snap["scene_rgb"]
                 actions.put({"type": "source", "source": "replay"})
                 phase = 1
@@ -113,21 +115,19 @@ def main():
                 actions.put({"type": "demo_shave"})
                 actions.put({"type": "tool_hover", "tool": "knife"})
                 actions.put({"type": "tool_select", "tool": "knife"})
-                actions.put({"type": "demo_cube"})
                 actions.put({"type": "pause"})
                 phase = 2
             elif phase == 2 and not snap["running"] and snap["changed_vertices"]:
                 assert not np.array_equal(initial, snap["scene_rgb"])
                 assert snap["brush_radius_m"] == .005
                 assert snap["tool_selected"] == "knife"
-                assert snap["object"]["grabbed"]
-                report["boolean_shave_parameters_tool_cube_and_pause"] = True
+                assert snap["roller_length_m"] == .049
+                report["boolean_shave_parameters_tool_and_pause"] = True
                 actions.put({"type": "reset"})
                 phase = 3
             elif phase == 3 and not snap["changed_vertices"]:
                 assert not snap["running"]
                 assert snap["tool_selected"] is None
-                assert not snap["object"]["grabbed"]
                 report["reset_while_paused"] = True
                 actions.put({"type": "turn", "angle": .3})
                 actions.put({"type": "orbit", "dx": 30, "dy": 10})
