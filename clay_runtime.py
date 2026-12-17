@@ -388,34 +388,75 @@ class ClaySession:
             else float(np.linalg.norm(cut_point - last))
         )
 
+        cutters = []
         if last is None:
+            cut_point = target
             cutter = trimesh.creation.icosphere(
                 subdivisions=2, radius=cutter_radius
             )
             cutter.apply_translation(cut_point)
+            cutters.append(cutter)
         else:
             if move < 0.0005:
                 return False
-            if move > 0.040:
+            if move > 0.20:
                 self.reset_boolean_stroke()
                 return False
-            cutter = trimesh.creation.capsule(
-                height=move, radius=cutter_radius, count=[8, 8]
-            )
-            rotation = trimesh.geometry.align_vectors(
-                [0.0, 0.0, 1.0], (cut_point - last) / move
-            )
-            cutter.apply_transform(rotation)
-            cutter.apply_translation(last)
 
-        cutter_manifold = BooleanClay.cutter_manifold(cutter)
-        if cutter_manifold is None:
+            def _project_to_base(point):
+                closest = self._boolean_base_scene.compute_closest_points(
+                    o3d.core.Tensor(
+                        [np.asarray(point, dtype=np.float32)],
+                        dtype=o3d.core.Dtype.Float32,
+                    )
+                )["points"].numpy()
+                return np.asarray(closest[0], dtype=np.float64)
+
+            # 大面积旋转/快速移动时不要直接结束笔画，而是沿路径细分并
+            # 投影回笔画起点表面，避免每帧只留下一个独立球坑。
+            steps = max(1, int(np.ceil(move / 0.012)))
+            previous = last
+            for index in range(1, steps + 1):
+                fraction = index / steps
+                sample = last + (cut_point - last) * fraction
+                endpoint = _project_to_base(sample) if steps > 1 else cut_point
+                segment = float(np.linalg.norm(endpoint - previous))
+                if segment < 1e-6:
+                    previous = endpoint
+                    continue
+                cutter = trimesh.creation.capsule(
+                    height=segment, radius=cutter_radius, count=[8, 8]
+                )
+                rotation = trimesh.geometry.align_vectors(
+                    [0.0, 0.0, 1.0], (endpoint - previous) / segment
+                )
+                cutter.apply_transform(rotation)
+                cutter.apply_translation(previous)
+                cutters.append(cutter)
+                previous = endpoint
+            cut_point = previous
+        if not cutters:
             return False
+
+        cutter_union = None
+        for cutter in cutters:
+            cutter_manifold = BooleanClay.cutter_manifold(cutter)
+            if cutter_manifold is None:
+                return False
+            try:
+                cutter_union = (
+                    cutter_manifold
+                    if cutter_union is None
+                    else cutter_union + cutter_manifold
+                )
+            except Exception as exc:
+                self.message = f"布尔并集失败：{exc}"
+                return False
         try:
             self._boolean_cutter_union = (
-                cutter_manifold
+                cutter_union
                 if self._boolean_cutter_union is None
-                else self._boolean_cutter_union + cutter_manifold
+                else self._boolean_cutter_union + cutter_union
             )
         except Exception as exc:
             self.message = f"布尔并集失败：{exc}"

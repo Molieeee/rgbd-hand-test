@@ -210,6 +210,23 @@ class ClaySessionTests(unittest.TestCase):
             self.assertEqual(main.main(["--no-ui", "--source", "webcam"]), 0)
             self.assertEqual(run.call_args.args[0].source, "webcam")
 
+    def test_large_clay_rotation_keeps_boolean_stroke_continuous(self):
+        session = ClaySession()
+        pose = session.clay.pose_scene
+        tip_scene = (
+            pose[:3, :3] @ np.array([0.0, 0.0, -session.clay.radius])
+            + pose[:3, 3]
+        )
+        for _ in range(4):
+            session.action({"type": "turn", "angle": 0.6})
+            pose = session.clay.pose_scene
+            tip_local = pose[:3, :3].T @ (tip_scene - pose[:3, 3])
+            direction = pose[:3, :3].T @ np.array([0.0, 0.0, 1.0])
+            self.assertTrue(session.carve_at(
+                tip_local, direction, radius=0.005, depth=0.002
+            ))
+        self.assertEqual(session._boolean_cut_count, 4)
+
 
 if __name__ == "__main__":
     unittest.main()
