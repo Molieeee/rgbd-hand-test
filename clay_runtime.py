@@ -148,6 +148,33 @@ class MouseProbe:
         return self._plane_hit(ray), ray, inside, left, left_pressed, left_released
 
 
+def camera_ray_from_pixels(scene, x, y, width, height):
+    """从工作台预览画布的像素坐标生成 Open3D 相机射线。"""
+    if width <= 0 or height <= 0:
+        return None
+    params = scene.vis.get_view_control().convert_to_pinhole_camera_parameters()
+    intrinsic = params.intrinsic
+    if intrinsic.width <= 0 or intrinsic.height <= 0:
+        return None
+    matrix = np.asarray(intrinsic.intrinsic_matrix, dtype=np.float64)
+    fx, fy = matrix[0, 0], matrix[1, 1]
+    cx, cy = matrix[0, 2], matrix[1, 2]
+    if abs(fx) < 1e-9 or abs(fy) < 1e-9:
+        return None
+    px = float(x) / width * intrinsic.width
+    py = float(y) / height * intrinsic.height
+    direction_camera = np.array(
+        [(px - cx) / fx, (py - cy) / fy, 1.0], dtype=np.float64
+    )
+    extrinsic = np.asarray(params.extrinsic, dtype=np.float64)
+    rotation = extrinsic[:3, :3]
+    translation = extrinsic[:3, 3]
+    center = -rotation.T @ translation
+    direction = rotation.T @ direction_camera
+    direction /= np.linalg.norm(direction)
+    return center, direction
+
+
 def ray_mesh_hit(scene, ray):
     """射线与当前布尔泥坯显示网格求交，返回 (距离, 场景点, 朝外法线)。"""
     if ray is None or scene.clay_visual is None:
@@ -185,19 +212,43 @@ def ray_mesh_hit(scene, ray):
     return distance, point, normal
 
 
-def tool_pose_for_tip(tool, tip_scene, normal_scene):
-    """生成让刀尖落在 tip_scene、刀身沿表面法线的 4x4 位姿。"""
+def tool_pose_for_tip(tool, tip_scene, normal_scene, blade_direction=None):
+    """生成让刀尖落在 tip_scene 的 4x4 位姿。
+
+    细刻刀始终让刀身指向表面法线；宽刃刀让刀刃线贴着切平面，并跟随
+    鼠标移动方向绕法线旋转，因此可以从不同角度削出平面。
+    """
     normal = np.asarray(normal_scene, dtype=np.float64)
     normal /= max(np.linalg.norm(normal), 1e-9)
-    x_axis = -normal
     up = np.array([0.0, 1.0, 0.0])
-    if abs(float(x_axis @ up)) > 0.95:
-        up = np.array([0.0, 0.0, 1.0])
-    y_axis = up - float(up @ x_axis) * x_axis
-    y_axis /= max(np.linalg.norm(y_axis), 1e-9)
-    z_axis = np.cross(x_axis, y_axis)
-    z_axis /= max(np.linalg.norm(z_axis), 1e-9)
-    y_axis = np.cross(z_axis, x_axis)
+
+    if tool.name == "wide_knife":
+        tangent = None
+        if blade_direction is not None:
+            direction = np.asarray(blade_direction, dtype=np.float64)
+            tangent = direction - float(direction @ normal) * normal
+            if np.linalg.norm(tangent) < 1e-9:
+                tangent = None
+        if tangent is None:
+            candidate = np.cross(normal, up)
+            if np.linalg.norm(candidate) < 1e-9:
+                candidate = np.cross(normal, np.array([1.0, 0.0, 0.0]))
+            tangent = candidate
+        x_axis = tangent / max(np.linalg.norm(tangent), 1e-9)
+        y_axis = normal
+        z_axis = np.cross(x_axis, y_axis)
+        z_axis /= max(np.linalg.norm(z_axis), 1e-9)
+        y_axis = np.cross(z_axis, x_axis)
+    else:
+        x_axis = -normal
+        if abs(float(x_axis @ up)) > 0.95:
+            up = np.array([0.0, 0.0, 1.0])
+        y_axis = up - float(up @ x_axis) * x_axis
+        y_axis /= max(np.linalg.norm(y_axis), 1e-9)
+        z_axis = np.cross(x_axis, y_axis)
+        z_axis /= max(np.linalg.norm(z_axis), 1e-9)
+        y_axis = np.cross(z_axis, x_axis)
+
     rotation = np.column_stack((x_axis, y_axis, z_axis))
     pose = np.eye(4)
     pose[:3, :3] = rotation
@@ -565,7 +616,11 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
     mouse_probe = None
     mouse_prev_root = None
     mouse_prev_tip = None
+    mouse_prev_point_scene = None
     mouse_camera_lock = None
+    mouse_pointer = None
+    mouse_button_down = False
+    mouse_left_was_down = False
 
     # 坐标变换矩阵：相机系转场景系
     M3 = np.diag([1.0, -1.0, -1.0])
@@ -682,6 +737,8 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
 
         def release_mouse_tool(message=None):
             nonlocal mouse_tool, mouse_prev_root, mouse_prev_tip, mouse_camera_lock
+            nonlocal mouse_pointer, mouse_button_down, mouse_left_was_down
+            nonlocal mouse_prev_point_scene
             if mouse_tool is None:
                 return
             released = mouse_tool
@@ -690,7 +747,11 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
             mouse_tool = None
             mouse_prev_root = None
             mouse_prev_tip = None
+            mouse_prev_point_scene = None
             mouse_camera_lock = None
+            mouse_pointer = None
+            mouse_button_down = False
+            mouse_left_was_down = False
             session.reset_boolean_stroke()
             session.selected_tool = None
             session.message = message or f"已放下{TOOL_LABELS[released]}"
@@ -698,6 +759,8 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
         def apply(action):
             nonlocal last_wide_root_clay, last_wide_tip_clay
             nonlocal mouse_tool, mouse_prev_root, mouse_prev_tip, mouse_camera_lock
+            nonlocal mouse_pointer, mouse_button_down, mouse_left_was_down
+            nonlocal mouse_prev_point_scene
             if action.get("type") == "source":
                 name = action.get("source")
                 if name not in ("demo", "webcam", "orbbec", "replay"):
@@ -731,11 +794,41 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                 mouse_tool = name
                 mouse_prev_root = None
                 mouse_prev_tip = None
+                mouse_prev_point_scene = None
                 mouse_camera_lock = None
+                mouse_pointer = None
+                mouse_button_down = False
+                mouse_left_was_down = False
                 scene.select_tool(name)
                 sync_tool_state()
                 session.action({"type": "tool_select", "tool": name}, scene.first_person)
                 session.message = f"已选取{TOOL_LABELS[name]}，移动鼠标，左键按住切削"
+            elif action.get("type") == "mouse_pointer":
+                try:
+                    width = float(action.get("width", 0))
+                    height = float(action.get("height", 0))
+                    if width > 0 and height > 0:
+                        mouse_pointer = (
+                            float(action.get("x", 0)),
+                            float(action.get("y", 0)),
+                            width,
+                            height,
+                        )
+                except (TypeError, ValueError):
+                    mouse_pointer = None
+            elif action.get("type") == "mouse_down":
+                mouse_button_down = True
+            elif action.get("type") == "mouse_up":
+                mouse_button_down = False
+                if mouse_pointer is None:
+                    mouse_left_was_down = False
+                    mouse_camera_lock = None
+                    mouse_prev_root = None
+                    mouse_prev_tip = None
+                    mouse_prev_point_scene = None
+                    session.reset_boolean_stroke()
+            elif action.get("type") == "mouse_leave":
+                mouse_pointer = None
             elif action.get("type") == "mouse_release":
                 release_mouse_tool()
                 scene.select_tool(None)
@@ -1020,14 +1113,32 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                     knife_on_clay = True
                     clay_missing_frames = 0
 
-            if mouse_tool is not None and mouse_probe is not None:
-                if mouse_camera_lock is not None and mouse_probe.left_down:
-                    scene.vis.get_view_control().convert_from_pinhole_camera_parameters(
-                        mouse_camera_lock, True
+            if mouse_tool is not None:
+                if mouse_pointer is not None:
+                    ray = camera_ray_from_pixels(scene, *mouse_pointer)
+                    left_down = mouse_button_down
+                    left_pressed = left_down and not mouse_left_was_down
+                    left_released = (not left_down) and mouse_left_was_down
+                    mouse_left_was_down = left_down
+                    point = None
+                    if ray is not None:
+                        center, direction = ray
+                        if abs(direction[1]) > 1e-8:
+                            scale = ((-args.table_top + 0.02) - center[1]) / direction[1]
+                            if scale > 0:
+                                point = center + scale * direction
+                    mouse_camera_lock = None
+                elif mouse_probe is not None:
+                    if mouse_camera_lock is not None and mouse_probe.left_down:
+                        scene.vis.get_view_control().convert_from_pinhole_camera_parameters(
+                            mouse_camera_lock, True
+                        )
+                    point, ray, inside, left_down, left_pressed, left_released = (
+                        mouse_probe.update()
                     )
-                point, ray, inside, left_down, left_pressed, left_released = (
-                    mouse_probe.update()
-                )
+                else:
+                    point = ray = None
+                    left_down = left_pressed = left_released = False
                 hit = ray_mesh_hit(scene, ray)
                 if hit is not None:
                     _, hit_point, hit_normal = hit
@@ -1047,8 +1158,15 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                     )
                 if hit_point is not None:
                     tool = scene.tool_rack.tools[mouse_tool]
-                    T_scene = tool_pose_for_tip(tool, hit_point, hit_normal)
+                    blade_dir = None
+                    if (mouse_tool == "wide_knife"
+                            and mouse_prev_point_scene is not None):
+                        blade_dir = hit_point - mouse_prev_point_scene
+                    T_scene = tool_pose_for_tip(
+                        tool, hit_point, hit_normal, blade_direction=blade_dir
+                    )
                     scene.tool_rack.set_pose(mouse_tool, T_scene)
+                    mouse_prev_point_scene = hit_point.copy()
                     if left_down and on_clay:
                         pose = session.clay.pose_scene
                         rotation = pose[:3, :3]
@@ -1089,6 +1207,7 @@ def run_clay(args, publish=None, poll_actions=None, should_stop=None):
                     mouse_camera_lock = None
                     mouse_prev_root = None
                     mouse_prev_tip = None
+                    mouse_prev_point_scene = None
                     session.reset_boolean_stroke()
 
             scene.set_hand_style(session.hand_style)

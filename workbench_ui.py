@@ -154,6 +154,8 @@ class HandWorkbench(tk.Tk):
         self._scene_image = None
         self._scene_image_key = None
         self._scene_frame = None
+        self._mouse_tool = None
+        self._mouse_down = False
         self._settings = None
         self._toast = ""
         self._toast_until = 0.0
@@ -196,6 +198,11 @@ class HandWorkbench(tk.Tk):
                 return actions
 
     def _action(self, kind, **values):
+        if kind == "mouse_select":
+            self._mouse_tool = values.get("tool")
+        elif kind in ("mouse_release", "tool_release"):
+            self._mouse_tool = None
+            self._mouse_down = False
         self._actions.put({"type": kind, **values})
 
     def px(self, value):
@@ -327,6 +334,7 @@ class HandWorkbench(tk.Tk):
         self.scene.bind("<B1-Motion>", self._move)
         self.scene.bind("<ButtonRelease-1>", self._release)
         self.scene.bind("<Motion>", self._motion)
+        self.scene.bind("<Leave>", self._leave)
         self.scene.bind("<MouseWheel>", self._wheel)
         self.scene.bind("<Configure>", lambda event: self.draw_scene())
         footer = tk.Frame(frame, bg=BAR)
@@ -409,8 +417,8 @@ class HandWorkbench(tk.Tk):
         tool = tk.Frame(panel, bg=CARD, padx=12, pady=10)
         tool.pack(fill="x", padx=18, pady=(0, 10))
         self.label(tool, "●   双刻刀切削", 11, ACCENT).pack(anchor="w")
-        self.label(tool, "点击选取后用鼠标操控刻刀，左键按住切削", 9, MUTED).pack(anchor="w", pady=(4, 0))
-        self.label(tool, "宽刃滚筒长度随笔头半径等比变化", 9, MUTED).pack(anchor="w")
+        self.label(tool, "捏合拿取工具，贴近泥坯切削", 9, MUTED).pack(anchor="w", pady=(4, 0))
+        self.label(tool, "细刻刀切削半径随笔头半径等比变化", 9, MUTED).pack(anchor="w")
         self.label(panel, "笔头半径 / 厘米", 10).pack(anchor="w", padx=18, pady=(4, 0))
         tk.Scale(panel, from_=.2, to=1.0, resolution=.05, orient="horizontal",
                  variable=self.brush_radius, command=lambda _value: self.configure_request(),
@@ -997,12 +1005,31 @@ class HandWorkbench(tk.Tk):
         b = self._cube_hitbox
         return b is not None and b[0] <= event.x <= b[2] and b[1] <= event.y <= b[3]
 
+    def _send_mouse_pointer(self, event):
+        width = max(1, self.scene.winfo_width())
+        height = max(1, self.scene.winfo_height())
+        self._action(
+            "mouse_pointer",
+            x=float(event.x),
+            y=float(event.y),
+            width=float(width),
+            height=float(height),
+        )
+
     def _motion(self, event):
+        if self.clay_mode and self._mouse_tool is not None:
+            self._send_mouse_pointer(event)
+            return
         self._hover = self._hit(event)
 
     def _press(self, event):
         self.scene.focus_set()
         if self.clay_mode:
+            if self._mouse_tool is not None:
+                self._mouse_down = True
+                self._action("mouse_down")
+                self._send_mouse_pointer(event)
+                return
             self._drag = (event.x, event.y)
             return
         if self.demo and self.running and self._hit(event):
@@ -1010,6 +1037,9 @@ class HandWorkbench(tk.Tk):
 
     def _move(self, event):
         if self.clay_mode:
+            if self._mouse_tool is not None:
+                self._send_mouse_pointer(event)
+                return
             if self._drag is not None:
                 x, y = self._drag
                 self._action("orbit", dx=event.x - x, dy=event.y - y)
@@ -1024,12 +1054,20 @@ class HandWorkbench(tk.Tk):
 
     def _release(self, event):
         if self.clay_mode:
+            if self._mouse_tool is not None:
+                self._mouse_down = False
+                self._action("mouse_up")
+                return
             self._drag = None
             return
         if self._drag is not None:
             self._drag = None
             self.auto_demo.set(False)
             self.notify("已释放演示物体；可在设置中恢复自动演示")
+
+    def _leave(self, event):
+        if self.clay_mode and self._mouse_tool is not None:
+            self._action("mouse_leave")
 
     def _wheel(self, event):
         if self.clay_mode:
