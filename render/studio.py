@@ -304,8 +304,10 @@ def add_studio(vis, clay, table_top):
     slab.compute_vertex_normals()
     geometries.append(slab)
 
-    # 沿木纹横向加密采样，避免细纹欠采样成宽色带。
-    nx, nz = 200, 320
+    # 适度采样即可承载木纹顶点色；避免桌面网格成为场景的主要开销。
+    # 80×120 = 9,600 个顶点（约 18,700 个三角形），较原先 200×320
+    # 的 64,000 个顶点和 127,000 个三角形减少约 85%；木纹仍由顶点色平滑插值。
+    nx, nz = 80, 120
     xx, zz = np.meshgrid(np.linspace(x-sx/2, x+sx/2, nx), np.linspace(table_z-sz/2, table_z+sz/2, nz))
     heights = y+wood_surface_height(xx.ravel()-x, zz.ravel()-table_z)
     vertices = np.column_stack((xx.ravel(), heights, zz.ravel()))
